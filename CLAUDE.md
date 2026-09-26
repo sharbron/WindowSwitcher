@@ -27,7 +27,8 @@ Sources/WindowSwitcher/
 ├── WindowSwitcherApp.swift      # App entry, menu bar, delegate
 ├── AppState.swift               # State management
 ├── WindowInfo.swift             # Window data model & WindowManager
-├── ThumbnailCache.swift         # Window preview capture, downsampling & caching
+├── ThumbnailCache.swift         # Window preview capture scheduling & caching
+├── CapturePriority.swift        # Which cards get live captures, and in what order
 ├── KeyboardMonitor.swift        # Keyboard event handling
 ├── SwitcherCoordinator.swift    # Switching orchestration
 ├── WindowSwitcherView.swift     # Main UI view
@@ -45,9 +46,14 @@ Sources/WindowSwitcher/
 - **Layer 0 Filtering**: Only shows normal windows (excludes menu bars, dock, etc.)
 - **Size Filtering**: Filters out tiny windows (<100x100 pixels) to remove helper windows
 - **Smart Sorting**: Prioritizes windows with titles, then sorts alphabetically by app name
-- **Thumbnail Caching**: Background refresh every 1 second, skipped while a pass is still running
-- **Downsampled Previews**: Captures are scaled to 640px wide on capture. Keeping the native
-  Retina bitmap costs ~20MB per window for an image never drawn wider than 300pt.
+- **Thumbnail Caching**: While open, a live pass every 1 second (skipped while one is running),
+  up to 3 captures at once, starting at the selected card and working outward. Capture begins
+  from an estimated viewport at open, before SwiftUI reports the real one.
+- **Fresh on open**: The window being left at each focus change is captured in the background,
+  so the likeliest Cmd+Tab targets are current. The cache is trimmed on enumeration, never
+  wiped on open. Command-down prewarms ScreenCaptureKit's window list (rate limited to 2s).
+- **Bounded Previews**: ScreenCaptureKit captures at most 640×480px, sized from the CG bounds
+  taken at open. The native Retina bitmap would cost ~20MB per window.
 
 ### User Experience
 - **Auto-Scroll**: Selected window stays centered when navigating many windows
@@ -59,6 +65,35 @@ Sources/WindowSwitcher/
 - **Accessibility**: Required for keyboard monitoring and window activation
 - **Screen Recording**: Optional for window previews (falls back to app icons)
 - Uses native macOS permission prompts only (no custom alerts)
+
+## Current Behavior (2026-09-11)
+
+- `FocusMonitor` observes app activation and AX focused/main-window changes within the active app.
+  `WindowManager` records those changes continuously and serializes history writes.
+- General settings has `includeMinimizedWindows` (default false). `MinimizedWindowCatalog`
+  retains exact AX identities, supplies stable card IDs when CG omits a window, and restoration
+  must succeed before activation. Ambiguous CG/AX matches are not guessed.
+- Cmd+F while the switcher is open keeps search open after Command is released. Enter selects,
+  Escape or an outside click cancels, ordinary digits search, and Cmd+1–9 still jumps.
+- `ScreenCaptureService` replaces CGWindowListCreateImage. It uses SCScreenshotManager on
+  macOS 14+ and a single-frame SCStream with a two-second timeout on macOS 13. Capture size is
+  bounded to 640×480 pixels. Viewport geometry controls which cards get live captures.
+- Both packaging scripts resolve their project directory. `create_dmg.sh` derives its version
+  from the signed bundle and preserves the previous DMG if generation fails. Release automation
+  passes APP_VERSION to `create_app.sh` before signing and uses that version for all assets.
+
+- The panel has a fixed header/card/footer layout, two-line window titles, native app icons,
+  accent selection, overflow fades, and a no-results state that preserves the panel size.
+- Persistent search uses `NSSearchField`. The event tap forwards editing events only to its
+  field editor; Tab/Shift+Tab and up/down navigate results, left/right edit text. Menus and
+  VoiceOver commands retain their native event routing. Cancelling restores the prior app.
+- `SwitcherPlacement` resolves a display before opening. Its default follows the active window;
+  `switcherDisplay` may instead be `pointer` or `primary`.
+- Appearance settings renders a local sample card, with size presets and no screen capture.
+  Its 540×592pt layout keeps every control visible without scrolling. The preview has a fixed
+  footprint, and Small / Medium / Large / Custom presets stay on one row at every supported size.
+  The panel respects Reduce Motion, Reduce Transparency and Increase Contrast. Window cards
+  expose accessible names, selected state, open, minimize and close actions.
 
 ## Recent Improvements (2026-08-29)
 
@@ -143,7 +178,7 @@ Sources/WindowSwitcher/
 6. ✅ **Compact Layout** - Reduced spacing for better multi-window experience
 
 ### Code Quality & Testing
-- ✅ **Test Suite**: 161 tests covering WindowInfo, AppState, WindowManager, ThumbnailCache,
+- ✅ **Test Suite**: 221 tests covering WindowInfo, AppState, WindowManager, ThumbnailCache,
   KeyboardMonitor, SwitcherCoordinator and Preferences. Verify with `swift test` — the suite
   was unbuildable between 2025-11-08 and 2026-08-29, so treat any coverage figure as stale
   unless you have just run it.
@@ -231,7 +266,7 @@ once more after such a switch.
 |-----|------|---------|-------------|
 | `launchAtLogin` | Bool | false | Auto-start on login |
 | `showWindowTitles` | Bool | true | Display window titles below thumbnails |
-| `thumbnailSize` | Double | 200 | Thumbnail width in pixels (150-300) |
+| `thumbnailSize` | Double | 200 | Thumbnail width in points (150-300) |
 | `maxWindowsToShow` | Double | 20 | Maximum windows to display (5-50) |
 | `useAppIcons` | Bool | false | Use app icons instead of window previews |
 
@@ -248,8 +283,8 @@ No special entitlements required for unsigned builds. For distribution, add code
 ## Known Limitations
 
 1. **Screen Recording Permission**: Required for window previews. Falls back to app icons if denied.
-2. **Window Matching**: Uses bounds (5pt tolerance) then exact title as a fallback. May fail for
-   rapidly resizing windows, and cannot distinguish two windows that are exactly stacked.
+2. **Window Matching**: Combines bounds (5pt tolerance) and title, rejecting ambiguous matches.
+   Minimized windows discovered through AX retain an exact element for actions.
 3. **Finder's empty AXWindows**: Finder returns an empty `kAXWindows` array even with windows
    open — the call succeeds and simply returns nothing. Its windows are reachable only as
    `AXWindow`-role children of the app element, so `getAccessibilityWindows` falls back to
@@ -342,8 +377,8 @@ README/INSTALL is only needed until then.
 ### Potential Features
 - [ ] Customizable keyboard shortcuts (primary shortcuts)
 - [ ] Window preview zoom on hover
-- [ ] Recently used window ordering (MRU mode)
-- [ ] Dark mode auto-detection
+- [x] Continuous recently used window ordering
+- [x] Native light/dark appearance and system accessibility display preferences
 - [ ] Per-app window filtering rules
 - [ ] Export/import preference settings
 - [ ] Window statistics (show filtered count)
@@ -354,12 +389,7 @@ README/INSTALL is only needed until then.
 ### Technical Debt
 - ✅ ~~Add unit tests for WindowManager and KeyboardMonitor~~ (COMPLETED)
 - ✅ ~~Consider refactoring activateWindow~~ (COMPLETED - split into 8 methods)
-- [ ] **Migrate off `CGWindowListCreateImage`** — this is now urgent rather than tidy-up.
-      On the current SDK the symbol is marked *unavailable*, not merely deprecated: it compiles
-      only because `Package.swift` pins the deployment target to macOS 13. Raising that target
-      breaks the build outright. ScreenCaptureKit is an async API with a different permission
-      model, so it is a project rather than a patch — but it now blocks any deployment-target
-      bump.
+- [x] Migrate preview capture to ScreenCaptureKit while retaining macOS 13 support.
 - [ ] Consider annotating `SwitcherCoordinator` as `@MainActor` to make its main-thread
       confinement compiler-enforced rather than conventional.
 - [ ] Add integration tests for permission handling

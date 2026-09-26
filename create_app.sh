@@ -3,8 +3,17 @@
 
 set -e
 
+# Resolve relative paths from this project even when invoked by absolute path elsewhere.
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
 APP_NAME="WindowSwitcher"
 INSTALL_DIR="${INSTALL_DIR:-/Applications}"
+
+# Release automation can supply the tag version before the bundle is signed.
+if [ -n "${APP_VERSION:-}" ] && [[ ! "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "Error: Invalid APP_VERSION: $APP_VERSION" >&2
+    exit 1
+fi
 
 # Installing to /Applications is part of a normal build. Skip it with either:
 #   ./create_app.sh --no-install
@@ -19,7 +28,7 @@ echo ""
 # Run SwiftLint if available
 if command -v swiftlint &> /dev/null; then
     echo "🔍 Running SwiftLint..."
-    swiftlint
+    swiftlint --config .swiftlint.yml
     echo "✅ SwiftLint passed"
     echo ""
 else
@@ -46,6 +55,10 @@ cp .build/release/$APP_NAME "$APP_DIR/MacOS/"
 
 # Copy Info.plist
 cp Sources/WindowSwitcher/Info.plist "$APP_DIR/"
+if [ -n "${APP_VERSION:-}" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_DIR/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $APP_VERSION" "$APP_DIR/Info.plist"
+fi
 
 # Copy app icon
 if [ -f "Sources/WindowSwitcher/AppIcon.icns" ]; then

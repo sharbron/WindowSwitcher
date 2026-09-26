@@ -45,7 +45,7 @@ jobs:
         run: swift build -c release
 
       - name: Create App Bundle
-        run: ./create_app.sh
+        run: ./create_app.sh --no-install
 
       - name: Verify App Bundle
         run: |

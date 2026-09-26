@@ -21,13 +21,16 @@ enum SwitcherShortcuts {
         KeyboardShortcutItem("⌘ Tab", "Show switcher and select next window"),
         KeyboardShortcutItem("⌘⇧ Tab", "Select previous window"),
         KeyboardShortcutItem("⌘ 1-9", "Jump directly to window 1-9"),
-        KeyboardShortcutItem("Release ⌘", "Activate selected window"),
+        KeyboardShortcutItem("Release ⌘", "Activate unless search is pinned"),
         KeyboardShortcutItem("Esc", "Cancel and close switcher")
     ]
 
     static let search = [
-        KeyboardShortcutItem("Type", "Search windows by title or app name"),
-        KeyboardShortcutItem("Delete", "Delete a search character")
+        KeyboardShortcutItem("Hold ⌘ + type", "Search windows by title or app name"),
+        KeyboardShortcutItem("⌘ F", "Keep open, release ⌘ and type"),
+        KeyboardShortcutItem("Enter", "Activate search result"),
+        KeyboardShortcutItem("Tab / ↑ ↓", "Navigate search results"),
+        KeyboardShortcutItem("⌘ A / C / V", "Select all, copy or paste in search")
     ]
 
     static let windowActions = [
@@ -39,7 +42,7 @@ enum SwitcherShortcuts {
     static let essentials = [
         KeyboardShortcutItem("⌘ Tab", "Show switcher / next window"),
         KeyboardShortcutItem("⌘⇧ Tab", "Previous window"),
-        KeyboardShortcutItem("Type", "Search by title or app name"),
+        KeyboardShortcutItem("⌘ F", "Keep open to search; Enter selects"),
         KeyboardShortcutItem("⌘ 1-9", "Jump to window 1-9"),
         KeyboardShortcutItem("Esc", "Cancel")
     ]
@@ -51,16 +54,16 @@ struct KeyCap: View {
 
     var body: some View {
         Text(keys)
-            .font(.system(.caption, design: .monospaced))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .font(.system(size: 10, weight: .medium))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
             .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(Color.secondary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.primary.opacity(0.05))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 4)
+                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
             )
             .fixedSize()
     }

@@ -15,14 +15,39 @@ class KeyboardMonitor: ObservableObject {
             stateLock.lock()
             defer { stateLock.unlock() }
             _isShowingSwitcher = newValue
+            if !newValue { persistentSearch = false; nativeSearchReady = false; menuTracking = false }
         }
     }
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var tabKeyWasPressed = false
+    private var commandWasDown = false
+    private var persistentSearch = false
+    private var nativeSearchReady = false
+    private var menuTracking = false
     private let logger = Logger(subsystem: "com.windowswitcher", category: "KeyboardMonitor")
     private let stateLock = NSLock()
+
+    func pinSearch() {
+        stateLock.lock()
+        persistentSearch = true
+        stateLock.unlock()
+    }
+
+    func setNativeSearchReady(_ ready: Bool) {
+        stateLock.lock()
+        nativeSearchReady = ready
+        stateLock.unlock()
+    }
+
+    func setMenuTracking(_ tracking: Bool) {
+        stateLock.lock()
+        menuTracking = tracking
+        stateLock.unlock()
+    }
+
+    var onSearchKeyEvent: ((CGEvent) -> Void)?
 
     // Key codes
     private static let tabKey: Int64 = 48
@@ -35,6 +60,7 @@ class KeyboardMonitor: ObservableObject {
     ]
 
     var onCmdTabPressed: (() -> Void)?
+    var onCmdShiftTabPressed: (() -> Void)?
     var onTabPressed: (() -> Void)?
     var onCmdReleased: (() -> Void)?
     var onShiftTabPressed: (() -> Void)?
@@ -42,6 +68,10 @@ class KeyboardMonitor: ObservableObject {
     var onCharacterTyped: ((String) -> Void)?
     var onBackspacePressed: (() -> Void)?
     var onNumberPressed: ((Int) -> Void)?
+    var onPersistentSearchRequested: (() -> Void)?
+    var onEnterPressed: (() -> Void)?
+    /// Command went down: a Cmd+Tab may follow, so work that can start early should.
+    var onCommandPressed: (() -> Void)?
 
     /// Starts intercepting keyboard events.
     ///
@@ -51,6 +81,7 @@ class KeyboardMonitor: ObservableObject {
     ///   Accessibility permission has not been granted yet.
     @discardableResult
     func startMonitoring() -> Bool {
+        if eventTap != nil { return true }
         // Include the tap-disabled events so a disabled tap can be revived. macOS silently
         // disables a tap whose callback overruns its time budget; without this the app stops
         // responding to Cmd+Tab for the rest of the session.
@@ -65,10 +96,10 @@ class KeyboardMonitor: ObservableObject {
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: CGEventMask(eventMask),
-            callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
+            callback: { (_, type, event, refcon) -> Unmanaged<CGEvent>? in
                 guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
                 let monitor = Unmanaged<KeyboardMonitor>.fromOpaque(refcon).takeUnretainedValue()
-                return monitor.handleEvent(proxy: proxy, type: type, event: event)
+                return monitor.handleEvent(type: type, event: event)
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else {
@@ -113,7 +144,8 @@ class KeyboardMonitor: ObservableObject {
 
     // MARK: - Event Handling
 
-    private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    // Internal so tests can route real CGEvents without installing a global event tap.
+    func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             reenableTap(reason: type)
@@ -146,11 +178,19 @@ class KeyboardMonitor: ObservableObject {
         // "cmd is down" flag meant a missed key-down event left the switcher stuck open with
         // no way to dismiss it.
         stateLock.lock()
-        let shouldRelease = !cmdPressed && tabKeyWasPressed
-        if shouldRelease {
+        let commandWentDown = cmdPressed && !commandWasDown && !_isShowingSwitcher
+        commandWasDown = cmdPressed
+        let released = !cmdPressed && tabKeyWasPressed
+        let shouldRelease = released && !persistentSearch
+        if released {
             tabKeyWasPressed = false
+            if shouldRelease { _isShowingSwitcher = false }
         }
         stateLock.unlock()
+
+        if commandWentDown {
+            DispatchQueue.main.async { self.onCommandPressed?() }
+        }
 
         if shouldRelease {
             DispatchQueue.main.async {
@@ -163,6 +203,11 @@ class KeyboardMonitor: ObservableObject {
     }
 
     private func handleKeyDown(event: CGEvent) -> Unmanaged<CGEvent>? {
+        stateLock.lock()
+        let trackingMenu = menuTracking
+        let useEditor = persistentSearch && nativeSearchReady
+        stateLock.unlock()
+        if trackingMenu { return Unmanaged.passUnretained(event) }
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let flags = event.flags
         let hasCommand = flags.contains(.maskCommand)
@@ -173,15 +218,8 @@ class KeyboardMonitor: ObservableObject {
 
         let switcherShowing = isShowingSwitcher
 
-        if keyCode == Self.escapeKey && switcherShowing {
-            stateLock.lock()
-            tabKeyWasPressed = false
-            _isShowingSwitcher = false
-            stateLock.unlock()
-
-            DispatchQueue.main.async {
-                self.onEscapePressed?()
-            }
+        if keyCode == Self.escapeKey && switcherShowing && !useEditor {
+            cancelSession()
             return nil // Consume the event
         }
 
@@ -189,28 +227,70 @@ class KeyboardMonitor: ObservableObject {
             return Unmanaged.passUnretained(event)
         }
 
-        if keyCode == Self.backspaceKey && !hasCommand {
-            DispatchQueue.main.async {
-                self.onBackspacePressed?()
-            }
-            return nil // Consume the event
+        // VoiceOver owns Control-Option commands even while our event tap is active.
+        if flags.contains([.maskControl, .maskAlternate]) { return Unmanaged.passUnretained(event) }
+
+        if hasCommand, NSEvent(cgEvent: event)?.charactersIgnoringModifiers?.lowercased() == "f" {
+            pinSearch()
+            DispatchQueue.main.async { self.onPersistentSearchRequested?() }
+            return nil
         }
 
         if hasCommand, let windowIndex = Self.numberKeyMap[keyCode] {
+            DispatchQueue.main.async { self.onNumberPressed?(windowIndex) }
+            return nil
+        }
+
+        if useEditor, let copy = event.copy() {
+            DispatchQueue.main.async { self.onSearchKeyEvent?(copy) }
+            return nil
+        }
+
+        if keyCode == 36 || keyCode == 76 {
+            DispatchQueue.main.async { self.onEnterPressed?() }
+            return nil
+        }
+
+        if keyCode == Self.tabKey || keyCode == 123 || keyCode == 124 {
+            let backwards = keyCode == 123 || (keyCode == Self.tabKey && flags.contains(.maskShift))
             DispatchQueue.main.async {
-                self.onNumberPressed?(windowIndex)
+                if backwards { self.onShiftTabPressed?() } else { self.onTabPressed?() }
             }
+            return nil
+        }
+
+        if keyCode == Self.backspaceKey {
+            DispatchQueue.main.async { self.onBackspacePressed?() }
             return nil // Consume the event
         }
 
-        if !hasCommand, let typed = searchableCharacters(from: event) {
+        // A pinned panel must not leak unrelated shortcuts into the previously focused app.
+        stateLock.lock()
+        let pinned = persistentSearch
+        stateLock.unlock()
+        if pinned && (hasCommand || flags.contains(.maskControl)) { return nil }
+
+        // Command stays held throughout a switching session, including while searching.
+        // Handle number shortcuts first so Cmd+1–9 keeps its direct-access meaning.
+        if let typed = searchableCharacters(from: event) {
             DispatchQueue.main.async {
                 self.onCharacterTyped?(typed)
             }
             return nil // Consume the event
         }
 
-        return Unmanaged.passUnretained(event)
+        return pinned ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private func cancelSession() {
+        stateLock.lock()
+        tabKeyWasPressed = false
+        _isShowingSwitcher = false
+        persistentSearch = false
+        nativeSearchReady = false
+        menuTracking = false
+        stateLock.unlock()
+        DispatchQueue.main.async { self.onEscapePressed?() }
     }
 
     private func handleCmdTab(hasShift: Bool) -> Unmanaged<CGEvent>? {
@@ -227,7 +307,9 @@ class KeyboardMonitor: ObservableObject {
         logger.info("Cmd+Tab detected. wasShowing=\(wasShowing), hasShift=\(hasShift)")
 
         DispatchQueue.main.async {
-            if hasShift {
+            if !wasShowing && hasShift {
+                self.onCmdShiftTabPressed?()
+            } else if hasShift {
                 self.onShiftTabPressed?()
             } else if wasShowing {
                 self.onTabPressed?()
@@ -255,8 +337,8 @@ class KeyboardMonitor: ObservableObject {
         let string = String(utf16CodeUnits: chars, count: length)
 
         // Filter out control characters
-        let filtered = string.filter { $0.isLetter || $0.isNumber || $0.isWhitespace }
-        return filtered.isEmpty ? nil : String(filtered)
+        let filtered = string.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        return filtered.isEmpty ? nil : String(String.UnicodeScalarView(filtered))
     }
 
     deinit {

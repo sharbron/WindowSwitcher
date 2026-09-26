@@ -96,7 +96,7 @@ final class AppStateTests: XCTestCase {
         appState.openPreferencesWindow()
 
         // Then: Window should have correct title
-        XCTAssertEqual(appState.preferencesWindow?.title, "Window Switcher Preferences")
+        XCTAssertEqual(appState.preferencesWindow?.title, "Window Switcher Settings")
     }
 
     // MARK: - Multiple Windows Tests
@@ -179,7 +179,7 @@ final class AppStateTests: XCTestCase {
             return
         }
 
-        XCTAssertEqual(contentView.fittingSize.width, 420, accuracy: 1.0, "About is a fixed-width layout")
+        XCTAssertEqual(contentView.fittingSize.width, 380, accuracy: 1.0, "About is a fixed-width layout")
         XCTAssertGreaterThan(contentView.fittingSize.height, 0, "Content must report a real height")
     }
 

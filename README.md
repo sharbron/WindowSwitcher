@@ -11,7 +11,9 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 - 🪟 **Window-Level Switching** - See and switch between all open windows, not just applications
 - 🖼️ **Live Previews** - Visual thumbnails of each window for easy identification
 - ⌨️ **Native Cmd+Tab Override** - Seamlessly replaces the default macOS app switcher
-- 🔍 **Real-Time Search** - Type to search windows by title or app name instantly
+- 🔍 **Real-Time Search** - Press Cmd+F in the switcher to keep it open, release Command, and type
+- **Recent Windows** - Focus changes made by clicking or using other shortcuts update the switching order
+- **Minimized Windows** - Optionally include minimized windows and restore them when selected
 - 🎯 **Direct Window Access** - Press Cmd+1-9 to jump directly to windows with visual badges
 - 🎬 **Window Actions** - Close or minimize windows with hover buttons (no need to switch first)
 - 📊 **Smart Window Management** - Auto-scroll navigation, window count display, scroll indicators
@@ -24,7 +26,7 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 
 ### Download (Easiest)
 
-1. Download [WindowSwitcher-1.0.dmg](../../releases)
+1. Download the latest [WindowSwitcher DMG](../../releases)
 2. Open the DMG file
 3. Drag WindowSwitcher to Applications
 4. **IMPORTANT:** Run this command in Terminal:
@@ -68,10 +70,15 @@ This creates `WindowSwitcher.app` ready to install.
 5. Press `Esc` to cancel without switching
 
 ### Advanced Features
-- **Search**: Start typing to filter windows by title or app name
+- **Search**: Press `Cmd+F` while the switcher is open, then release `Cmd` and type. Ordinary digits become search text. Press `Enter` to select, or `Esc` (or click outside) to cancel.
+- **Quick Search**: Keep holding `Cmd` and type; releasing `Cmd` activates the result. `Cmd+F` is reserved for keeping search open.
+- **Search Navigation**: Use `Tab`, `Shift+Tab`, or the up/down arrow keys in persistent search. Left/right arrows move the text caret; during quick switching they navigate windows.
+- **Minimized Windows**: Enable “Include minimized windows” in General settings. These cards show a Minimized badge and use app icons. Selecting one restores it.
 - **Direct Access**: Press `Cmd+1` through `Cmd+9` to jump to specific windows
-- **Window Actions**: Hover over a window and click the minimize (-) or close (×) button
-- **Clear Search**: Press `Backspace` to clear your search query
+- **Window Actions**: Hover over a card for the close (×) and minimize (−) controls, or right-click for a native window menu.
+- **Edit Search**: Persistent search uses a native field with text selection, punctuation, a clear button, and standard `Cmd+A/C/V/X/Z` editing shortcuts. Quick search supports Backspace while Command remains held.
+- **Appearance**: Settings includes a live sample card and Compact, Comfortable, and Large preview presets. The switcher follows light/dark appearance, accent color, Reduce Motion, and Reduce Transparency.
+- **Multiple Displays**: General settings lets the panel follow the active window, follow the pointer, or stay on the primary display.
 - **Settings**: Click the menu bar icon to configure preferences
 
 ## Permissions
@@ -114,7 +121,10 @@ WindowSwitcher uses native macOS APIs for efficient window management:
 
 - `AXUIElement` API to enumerate and activate windows across all applications
 - `CGEvent` taps to intercept Cmd+Tab before the system app switcher activates
-- `CGWindowListCopyWindowInfo` to capture window metadata and generate thumbnails
+- `CGWindowListCopyWindowInfo` for window metadata, with Accessibility enumeration for minimized windows
+- `AXObserver` and workspace activation notifications for continuous recency tracking
+- ScreenCaptureKit for previews: `SCScreenshotManager` on macOS 14+, a bounded single-frame `SCStream` on macOS 13
+- Captures target only cards intersecting the switcher viewport; scrolling, filtering, and closing cancel obsolete work
 - SwiftUI for modern, native UI with smooth animations
 - Runs as menu bar app (LSUIElement = true) with no Dock icon
 - Async thumbnail capture for responsive UI
@@ -182,14 +192,14 @@ swiftlint
 ### Building for Distribution
 
 ```bash
-# Build release version
-./create_app.sh
+# Build without installing (APP_VERSION=1.2.3 can override the bundle version before signing)
+./create_app.sh --no-install
 
 # Create DMG installer
 ./create_dmg.sh
 ```
 
-This creates `WindowSwitcher-1.0.dmg` with:
+This creates `WindowSwitcher-<app version>.dmg`, reading the version from the signed app bundle, with:
 - The app bundle
 - A symbolic link to the Applications folder
 - Installation instructions
@@ -257,4 +267,4 @@ Built with:
 
 ---
 
-*Last Updated: 2025-11-08*
+*Last Updated: 2026-09-11*

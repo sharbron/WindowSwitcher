@@ -214,7 +214,7 @@ func testCompleteWindowSwitchingFlow() async {
 ```swift
 // Test Scenarios:
 - [ ] Cache warmup on app launch
-- [ ] Cache refresh every 0.5 seconds
+- [ ] Visible-card cache refresh every 1 second
 - [ ] Placeholder icons when cache empty
 - [ ] Fresh capture when switcher shown
 - [ ] Memory management with 50+ windows
@@ -233,6 +233,15 @@ func testCompleteWindowSwitchingFlow() async {
 - [ ] Escape dismisses switcher
 - [ ] Releasing Cmd activates selected window
 - [ ] Selected window is centered in view
+
+#### New Switching Features
+- [ ] Click between windows of the same app and different apps; Cmd+Tab selects the previously focused window
+- [ ] Cmd+F inside the panel keeps it open after Command release; text and digits filter results
+- [ ] Enter activates the search result; Escape and clicking outside cancel without switching
+- [ ] Enable Include minimized windows; selecting a minimized card restores the exact document
+- [ ] Closing a minimized window that asks to save keeps its card until the close completes
+- [ ] Scroll a long list and confirm newly visible cards get previews; reopening also refreshes them
+- [ ] Verify ScreenCaptureKit previews on macOS 13 and macOS 14+ with permission granted and denied
 
 #### Window Filtering
 - [ ] Only shows normal windows (layer 0)
@@ -607,3 +616,39 @@ This test plan provides a comprehensive framework for testing WindowSwitcher. Th
 5. **Achieve** 70%+ code coverage goal
 
 Following this plan will significantly improve code quality, reliability, and maintainability of the WindowSwitcher application.
+
+
+## Native UI polish (2026-09-11)
+
+- [ ] Light and dark: inspect cards, long two-line titles, app icons, keycaps and minimized badges.
+- [ ] Narrow displays / 50-window limit: footer fits, overflow fades appear, arrows reveal selection.
+- [ ] Search: Cmd+F, punctuation, select-all, copy/paste, undo, left/right caret movement, Tab/Shift+Tab,
+      up/down navigation, Enter, Escape, clear button and no results without resizing the panel.
+- [ ] Search focus survives thumbnail updates and returns to the prior app when cancelled.
+- [ ] Right-click menu keeps the switcher open; arrows and Escape operate the menu before the panel.
+- [ ] Appearance sample responds to 150–300pt sizes, title visibility and app-icon mode without clipping.
+- [x] Appearance layout: local native renders in light and dark at 150, 200 and 300pt, with titles
+      hidden and app icons enabled. Content is 517pt tall inside a 550pt viewport, so the full
+      controls and footer fit without scrolling; Custom stays on the same row as the size presets.
+- [ ] Active-window, pointer and primary-display placement, including a display above the primary.
+- [ ] Reduce Motion disables selection/scroll animation; Reduce Transparency uses an opaque surface;
+      Increase Contrast strengthens outlines; VoiceOver reads titles, selection and window actions.
+
+The native field integration, editor event routing, display coordinate conversion, menu/VoiceOver
+passthrough and stable search geometry are also covered by automated tests.
+
+## Bug regression coverage (2026-09-12)
+
+Automated tests cover:
+
+- Retaining the original Accessibility window identity when its title or position changes,
+  rejecting ambiguous matches, and avoiding a replacement window with identical metadata.
+- Keeping a minimized card and its pending action while Accessibility state is delayed or
+  unavailable, then updating it on confirmation or removing it if the window has closed.
+- Enter, keypad Enter and Escape reaching the native search delegate while Command is held.
+- Search and editing shortcuts following the keyboard layout, including select-all, clipboard
+  actions, undo and redo; clipboard tests use a spy editor without changing the system clipboard.
+- Preserving marked text by allowing the input method to process navigation during composition.
+
+Validation: 221 tests, 2 Accessibility-dependent skips, 0 failures. A manual check with the signed
+app is still useful for real browser title changes, slow minimize animations and installed input methods.

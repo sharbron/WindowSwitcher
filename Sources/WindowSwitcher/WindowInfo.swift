@@ -13,6 +13,9 @@ struct WindowInfo: Identifiable, Equatable {
     var thumbnail: NSImage?
     /// Resolved once during enumeration so SwiftUI bodies never hit NSRunningApplication.
     var appIcon: NSImage?
+    var isMinimized = false
+    /// Verified when enumerated; remains the action target even if the title or bounds change.
+    var accessibilityElement: AXUIElement?
 
     static func == (lhs: WindowInfo, rhs: WindowInfo) -> Bool {
         lhs.id == rhs.id
@@ -30,6 +33,15 @@ class WindowManager: ObservableObject {
     private var windowActivationOrder: [CGWindowID] = []
     private let activationLock = NSLock()
     private let maxActivationHistorySize = 50
+    private let activationPersistenceQueue = DispatchQueue(label: "com.windowswitcher.recency")
+    private var focusMonitor: FocusMonitor?
+    private let minimizedCatalog = MinimizedWindowCatalog()
+
+    /// Apps whose AX window query recently timed out, with when to try them again. Enumeration
+    /// skips them so one hung app cannot stall every Cmd+Tab; actions still query directly.
+    private var unresponsiveApps: [pid_t: Date] = [:]
+    private let unresponsiveLock = NSLock()
+    private static let unresponsiveRetryInterval: TimeInterval = 5
 
     private static let activationOrderKey = "windowActivationOrder"
 
@@ -44,21 +56,39 @@ class WindowManager: ObservableObject {
 
     // MARK: - Thumbnails
 
-    func startCacheRefresh() {
-        thumbnails.startPeriodicRefresh()
+    func startCacheRefresh(onUpdate: @escaping ([CGWindowID: NSImage]) -> Void = { _ in }) {
+        thumbnails.startPeriodicRefresh(windows: [], onUpdate: onUpdate)
     }
 
     func stopCacheRefresh() {
         thumbnails.stopPeriodicRefresh()
     }
 
-    func captureWindowThumbnail(_ window: WindowInfo) -> NSImage? {
-        thumbnails.capture(window)
+    func updateCaptureWindows(_ windows: [WindowInfo]) {
+        thumbnails.updateWindows(windows)
+    }
+
+    /// Called when Command goes down, the earliest sign of a Cmd+Tab.
+    func prewarmCapture() {
+        thumbnails.prewarm()
     }
 
     func getAppIconForWindow(_ window: WindowInfo) -> NSImage? {
         ThumbnailCache.appIcon(for: window)
     }
+
+    func minimizedWindows(excluding onScreen: [WindowInfo]) -> [WindowInfo] {
+        minimizedCatalog.windows(manager: self, excluding: onScreen)
+    }
+
+    func restoreWindow(_ element: AXUIElement) -> Bool {
+        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+
+    func closeWindow(_ window: WindowInfo) { performCloseWindow(window) }
+    func minimizeWindow(_ window: WindowInfo) { performMinimizeWindow(window) }
+    func minimizedVersion(of window: WindowInfo) -> WindowInfo? { readMinimizedVersion(of: window) }
+    func accessibilityWindowExists(_ window: WindowInfo) -> Bool? { readWindowExists(window) }
 
     // MARK: - Activation History
 
@@ -78,7 +108,9 @@ class WindowManager: ObservableObject {
 
     /// Synchronously save activation history (for testing)
     func flushActivationHistory() {
-        userDefaults.set(currentActivationOrderForStorage(), forKey: Self.activationOrderKey)
+        activationPersistenceQueue.sync {
+            userDefaults.set(currentActivationOrderForStorage(), forKey: Self.activationOrderKey)
+        }
     }
 
     func recordWindowActivation(_ windowID: CGWindowID) {
@@ -89,18 +121,48 @@ class WindowManager: ObservableObject {
             windowActivationOrder = Array(windowActivationOrder.prefix(maxActivationHistorySize))
         }
         let orderToSave = windowActivationOrder.map { UInt32($0) }
-        activationLock.unlock()
-
         // Save off the hot path. Capture userDefaults directly so the write always lands.
-        DispatchQueue.global(qos: .utility).async { [userDefaults = self.userDefaults] in
+        activationPersistenceQueue.async { [userDefaults = self.userDefaults] in
             userDefaults.set(orderToSave, forKey: Self.activationOrderKey)
         }
+        activationLock.unlock()
+    }
+
+    func startTrackingFocus() {
+        guard focusMonitor == nil else { return }
+        let monitor = FocusMonitor { [weak self] pid in self?.recordFocusedWindow(in: pid) }
+        focusMonitor = monitor
+        monitor.start()
+    }
+
+    /// The window focused at the last focus change. Main-thread confined, like FocusMonitor.
+    private var lastFocusedWindow: WindowInfo?
+
+    func recordFocusedWindow(in pid: pid_t) {
+        guard pid != ProcessInfo.processInfo.processIdentifier, foregroundApplicationPID() == pid,
+              let window = getWindowsViaCoreGraphics().first(where: { $0.ownerPID == pid }) else { return }
+        recordWindowActivation(window.id)
+        // The window just left is the likeliest Cmd+Tab target; capture it so its card is current.
+        if let previous = lastFocusedWindow, previous.id != window.id {
+            thumbnails.captureInBackground(previous)
+        }
+        lastFocusedWindow = window
     }
 
     // MARK: - Window Enumeration
 
+    private(set) var foregroundWindowID: CGWindowID?
+
     func refreshWindows() {
         var windowList = getWindowsViaCoreGraphics()
+        // CG lists windows front to back. Capture this before presenting our overlay.
+        let foregroundPID = foregroundApplicationPID()
+        foregroundWindowID = windowList.first { $0.ownerPID == foregroundPID }?.id
+        if let foregroundWindowID { recordWindowActivation(foregroundWindowID) }
+        if userDefaults.bool(forKey: PreferenceKeys.includeMinimizedWindows) {
+            windowList += minimizedWindows(excluding: windowList)
+        }
+        thumbnails.retainImages(for: Set(windowList.map(\.id)))
 
         activationLock.lock()
         let activationOrderSnapshot = windowActivationOrder
@@ -135,11 +197,15 @@ class WindowManager: ObservableObject {
             return lhs.appName.localizedCaseInsensitiveCompare(rhs.appName) == .orderedAscending
         }
 
-        self.windows = windowList
+        self.windows = retainingWindowIdentities(in: windowList)
         logger.info("Total windows: \(windowList.count)")
     }
 
-    private func getWindowsViaCoreGraphics() -> [WindowInfo] {
+    func foregroundApplicationPID() -> pid_t? {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+
+    func getWindowsViaCoreGraphics() -> [WindowInfo] {
         var windowList: [WindowInfo] = []
 
         let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
@@ -201,28 +267,47 @@ class WindowManager: ObservableObject {
         return windowList
     }
 
+    /// A failed query is distinct from an empty desktop: never remove cards on query failure.
+    func onScreenWindowIDs() -> Set<CGWindowID>? {
+        let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
+        guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        return Set(list.compactMap { $0[kCGWindowNumber as String] as? CGWindowID })
+    }
+
     // MARK: - Window Activation
 
-    func activateWindow(_ window: WindowInfo) {
+    /// Returns false if nothing was activated, so the caller can hand focus back.
+    @discardableResult
+    func activateWindow(_ window: WindowInfo) -> Bool {
         logger.info("Attempting to activate window: \(window.title) from app: \(window.appName)")
-
-        // Record this activation for recency tracking
-        recordWindowActivation(window.id)
 
         // Get the running application
         guard let app = getRunningApp(for: window) else {
-            return
+            return false
         }
 
-        // Activate the application first
+        // Resolve first: activating the app alone can raise a different document.
+        guard let axWindow = prepareWindowForActivation(window, in: app) else {
+            logger.warning("Could not unambiguously match window: \(window.title)")
+            return false
+        }
         app.activate(options: [.activateIgnoringOtherApps])
-
-        // Find and focus the specific window
-        if let axWindow = findAccessibilityWindow(for: window, in: app) {
-            focusWindow(axWindow, for: app, window: window)
-        } else {
-            logger.warning("Could not find matching window for: \(window.title)")
+        focusWindow(axWindow, for: app, window: window)
+        // Synthetic IDs are reissued from the same range after a relaunch, so persisting one
+        // would promote an unrelated window. The restored window's real ID arrives through
+        // FocusMonitor once it is on screen.
+        if !minimizedCatalog.isSyntheticID(window.id) {
+            recordWindowActivation(window.id)
         }
+        return true
+    }
+
+    func prepareWindowForActivation(_ window: WindowInfo, in app: NSRunningApplication) -> AXUIElement? {
+        guard let element = findAccessibilityWindow(for: window, in: app) else { return nil }
+        if window.isMinimized && !restoreWindow(element) { return nil }
+        return element
     }
 
     // MARK: - Window Activation Helper Methods
@@ -241,8 +326,16 @@ class WindowManager: ObservableObject {
     /// Internal rather than private so the Finder fallback below can be regression-tested.
     func getAccessibilityWindows(for app: NSRunningApplication) -> [AXUIElement]? {
         let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.2)
 
-        if let axWindows = axElements(of: appElement, attribute: kAXWindowsAttribute), !axWindows.isEmpty {
+        var windowsValue: AnyObject?
+        let windowsResult = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsValue)
+        if windowsResult == .cannotComplete {
+            // The app did not answer within the timeout; asking for its children would wait again.
+            markUnresponsive(app.processIdentifier)
+            return nil
+        }
+        if windowsResult == .success, let axWindows = windowsValue as? [AXUIElement], !axWindows.isEmpty {
             return axWindows
         }
 
@@ -258,6 +351,22 @@ class WindowManager: ObservableObject {
 
         let windowChildren = children.filter { role(of: $0) == kAXWindowRole }
         return windowChildren.isEmpty ? nil : windowChildren
+    }
+
+    /// `getAccessibilityWindows`, except apps that recently timed out are skipped until retry.
+    func accessibilityWindowsForEnumeration(for app: NSRunningApplication) -> [AXUIElement]? {
+        unresponsiveLock.lock()
+        let retryAt = unresponsiveApps[app.processIdentifier]
+        unresponsiveLock.unlock()
+        if let retryAt, retryAt > Date() { return nil }
+        return getAccessibilityWindows(for: app)
+    }
+
+    private func markUnresponsive(_ pid: pid_t) {
+        unresponsiveLock.lock()
+        unresponsiveApps = unresponsiveApps.filter { $0.value > Date() }
+        unresponsiveApps[pid] = Date().addingTimeInterval(Self.unresponsiveRetryInterval)
+        unresponsiveLock.unlock()
     }
 
     private func axElements(of element: AXUIElement, attribute: String) -> [AXUIElement]? {
@@ -279,23 +388,16 @@ class WindowManager: ObservableObject {
 
     /// Finds the accessibility window element matching the given window info
     private func findAccessibilityWindow(for window: WindowInfo, in app: NSRunningApplication) -> AXUIElement? {
+        if let element = window.accessibilityElement { return element }
         guard let axWindows = getAccessibilityWindows(for: app) else {
             return nil
         }
 
-        // First pass: Try to match by bounds (most accurate)
-        if let match = matchWindowByBounds(window, in: axWindows) {
-            logger.info("Matched window by bounds")
-            return match
+        let candidates = axWindows.map { element in
+            WindowMatcher.Candidate(bounds: axWindowFrame(element), title: axWindowTitle(element))
         }
-
-        // Second pass: Try to match by title (fallback)
-        if !window.title.isEmpty, let match = matchWindowByTitle(window, in: axWindows) {
-            logger.info("Matched window by title: \(window.title)")
-            return match
-        }
-
-        return nil
+        guard let index = WindowMatcher.matchingIndex(for: window, in: candidates) else { return nil }
+        return axWindows[index]
     }
 
     /// Converts an accessibility attribute to an `AXValue`, or nil if it is some other type.
@@ -327,7 +429,7 @@ class WindowManager: ObservableObject {
 
     /// Reads an accessibility window's frame in global (top-left origin) coordinates,
     /// the same space `kCGWindowBounds` reports.
-    private func axWindowFrame(_ axWindow: AXUIElement) -> CGRect? {
+    func axWindowFrame(_ axWindow: AXUIElement) -> CGRect? {
         var positionValue: AnyObject?
         var sizeValue: AnyObject?
 
@@ -347,45 +449,33 @@ class WindowManager: ObservableObject {
         return CGRect(origin: position, size: size)
     }
 
-    /// Attempts to match a window by its bounds (position and size)
-    private func matchWindowByBounds(_ window: WindowInfo, in axWindows: [AXUIElement]) -> AXUIElement? {
-        let tolerance: CGFloat = 5.0
-
-        for axWindow in axWindows {
-            guard let axBounds = axWindowFrame(axWindow) else { continue }
-
-            if boundsMatch(axBounds, window.bounds, tolerance: tolerance) {
-                return axWindow
-            }
+    func axWindowTitle(_ window: AXUIElement) -> String? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &value) == .success else {
+            return nil
         }
+        return value as? String
+    }
+}
 
-        return nil
+extension WindowManager {
+    private func readMinimizedVersion(of window: WindowInfo) -> WindowInfo? {
+        guard let app = getRunningApp(for: window), let element = findAccessibilityWindow(for: window, in: app),
+              MinimizedWindowCatalog.isMinimized(element) else { return nil }
+        var minimized = window
+        minimized.isMinimized = true
+        minimized.accessibilityElement = element
+        minimized.thumbnail = minimized.appIcon
+        return minimized
     }
 
-    /// Checks if two bounds match within a given tolerance
-    private func boundsMatch(_ bounds1: CGRect, _ bounds2: CGRect, tolerance: CGFloat) -> Bool {
-        return abs(bounds1.origin.x - bounds2.origin.x) < tolerance &&
-               abs(bounds1.origin.y - bounds2.origin.y) < tolerance &&
-               abs(bounds1.size.width - bounds2.size.width) < tolerance &&
-               abs(bounds1.size.height - bounds2.size.height) < tolerance
-    }
-
-    /// Attempts to match a window by its title
-    private func matchWindowByTitle(_ window: WindowInfo, in axWindows: [AXUIElement]) -> AXUIElement? {
-        for axWindow in axWindows {
-            var titleValue: AnyObject?
-            let titleAttr = kAXTitleAttribute as CFString
-
-            guard AXUIElementCopyAttributeValue(axWindow, titleAttr, &titleValue) == .success,
-                  let axTitle = titleValue as? String,
-                  axTitle == window.title else {
-                continue
-            }
-
-            return axWindow
-        }
-
-        return nil
+    private func readWindowExists(_ window: WindowInfo) -> Bool? {
+        guard NSRunningApplication(processIdentifier: window.ownerPID) != nil else { return false }
+        guard let element = window.accessibilityElement else { return nil }
+        var value: AnyObject?
+        let result = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
+        if result == .invalidUIElement { return false }
+        return result == .success ? (value as? String) == kAXWindowRole : nil
     }
 
     /// Focuses the given accessibility window
@@ -417,7 +507,7 @@ class WindowManager: ObservableObject {
     // MARK: - Window Actions
 
     /// Closes the specified window
-    func closeWindow(_ window: WindowInfo) {
+    private func performCloseWindow(_ window: WindowInfo) {
         logger.info("Closing window: \(window.title) (ID: \(window.id))")
 
         guard let app = NSRunningApplication(processIdentifier: window.ownerPID) else {
@@ -451,7 +541,7 @@ class WindowManager: ObservableObject {
     }
 
     /// Minimizes the specified window
-    func minimizeWindow(_ window: WindowInfo) {
+    private func performMinimizeWindow(_ window: WindowInfo) {
         logger.info("Minimizing window: \(window.title) (ID: \(window.id))")
 
         guard let app = NSRunningApplication(processIdentifier: window.ownerPID) else {

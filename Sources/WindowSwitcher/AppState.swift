@@ -42,7 +42,7 @@ class AppState: ObservableObject {
                 NotificationCenter.default.removeObserver(observer)
             }
             let (window, observer) = createWindow(
-                title: "Window Switcher Preferences",
+                title: "Window Switcher Settings",
                 view: PreferencesView(),
                 onClose: { [weak self] in self?.isPreferencesWindowOpen = false }
             )

@@ -1,13 +1,20 @@
-import SwiftUI
+import AppKit
+import ApplicationServices
 
 @main
-struct WindowSwitcherApp: App {
-    // AppState is owned by AppDelegate, which is where the menu bar actions that drive it live.
-    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+@MainActor
+enum WindowSwitcherApp {
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        application.setActivationPolicy(.accessory)
 
-    var body: some Scene {
-        Settings {
-            EmptyView()
+        // All windows are opened explicitly by AppState or SwitcherCoordinator. A SwiftUI
+        // Settings scene with EmptyView still creates a blank window when the app opens.
+        // NSApplication holds its delegate weakly, so retain it for the whole run loop.
+        withExtendedLifetime(delegate) {
+            application.run()
         }
     }
 }

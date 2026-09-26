@@ -3,10 +3,9 @@
 
 set -e
 
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
 APP_NAME="WindowSwitcher"
-VERSION="1.0"
-DMG_NAME="${APP_NAME}-${VERSION}.dmg"
-VOLUME_NAME="${APP_NAME} ${VERSION}"
 SOURCE_APP="${APP_NAME}.app"
 
 # Make sure app exists
@@ -15,15 +14,25 @@ if [ ! -d "$SOURCE_APP" ]; then
     exit 1
 fi
 
-# Remove any existing DMG
-rm -f "$DMG_NAME"
+# The signed bundle is the source of truth for the installer version.
+VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SOURCE_APP/Contents/Info.plist")
+if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+    echo "Error: Invalid app version: $VERSION" >&2
+    exit 1
+fi
+DMG_NAME="${APP_NAME}-${VERSION}.dmg"
+VOLUME_NAME="${APP_NAME} ${VERSION}"
 
-# Create temporary directory
-TMP_DIR=$(mktemp -d)
+# Stage the contents and image together. A failed build leaves the previous DMG intact.
+DMG_WORK_DIR=$(mktemp -d)
+cleanup() { rm -rf "$DMG_WORK_DIR"; }
+trap cleanup EXIT
+TMP_DIR="$DMG_WORK_DIR/contents"
+mkdir "$TMP_DIR"
 echo "Creating DMG in temporary directory: $TMP_DIR"
 
 # Copy app to temp directory
-cp -R "$SOURCE_APP" "$TMP_DIR/"
+ditto "$SOURCE_APP" "$TMP_DIR/$SOURCE_APP"
 
 # Clear quarantine attributes to avoid "damaged" warnings
 xattr -cr "$TMP_DIR/$SOURCE_APP"
@@ -55,7 +64,7 @@ REQUIREMENTS:
 - Accessibility permissions
 
 For issues or feedback, visit:
-https://github.com/yourusername/WindowSwitcher
+https://github.com/sharbron/WindowSwitcher
 EOF
 else
     cp DMG_README.txt "$TMP_DIR/README.txt"
@@ -69,13 +78,10 @@ echo "Creating DMG..."
 hdiutil create -volname "$VOLUME_NAME" \
     -srcfolder "$TMP_DIR" \
     -ov -format UDZO \
-    "$DMG_NAME"
+    "$DMG_WORK_DIR/$DMG_NAME"
 
-# Clear quarantine attribute from the DMG itself
-xattr -cr "$DMG_NAME"
-
-# Cleanup
-rm -rf "$TMP_DIR"
+xattr -cr "$DMG_WORK_DIR/$DMG_NAME"
+mv -f "$DMG_WORK_DIR/$DMG_NAME" "$DMG_NAME"
 
 echo ""
 echo "✅ DMG created: $DMG_NAME"

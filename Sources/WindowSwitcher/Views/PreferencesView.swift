@@ -15,6 +15,10 @@ struct PreferencesView: View {
 
     @State private var selection: SettingsTab = .general
 
+    init(selection: SettingsTab = .general) {
+        _selection = State(initialValue: selection)
+    }
+
     var body: some View {
         TabView(selection: $selection) {
             GeneralSettingsTab()
@@ -45,8 +49,8 @@ struct PreferencesView: View {
 /// The Settings tabs, and how tall each one needs to be.
 ///
 /// A `TabView` reports only its tab bar as its ideal height, so the height has to be stated.
-/// These are measured from each tab's content; a tab that outgrows its number scrolls inside
-/// its form rather than clipping, so being slightly off degrades gently.
+/// These include the tab bar as well as the form. Appearance keeps all controls visible;
+/// leave room for its largest sample card and the explanatory text beneath the controls.
 enum SettingsTab: Hashable {
     case general
     case appearance
@@ -57,9 +61,9 @@ enum SettingsTab: Hashable {
 
     var contentHeight: CGFloat {
         switch self {
-        case .general: return 330
-        case .appearance: return 330
-        case .shortcuts: return 620
+        case .general: return 465
+        case .appearance: return 580
+        case .shortcuts: return 700
         // Sized for the worst case, where neither permission is granted and both rows
         // show a button. Granted rows hide their button and simply leave slack.
         case .permissions: return 360
@@ -72,6 +76,8 @@ enum SettingsTab: Hashable {
 struct GeneralSettingsTab: View {
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = false
     @AppStorage("maxWindowsToShow") private var maxWindowsToShow: Double = 20
+    @AppStorage("includeMinimizedWindows") private var includeMinimizedWindows = false
+    @AppStorage("switcherDisplay") private var switcherDisplay = SwitcherDisplay.activeWindow.rawValue
 
     private let logger = Logger(subsystem: "com.windowswitcher", category: "Preferences")
 
@@ -84,6 +90,20 @@ struct GeneralSettingsTab: View {
                     }
             } footer: {
                 SettingsFooter("Automatically start Window Switcher when you log in.")
+            }
+
+            Section {
+                Toggle("Include minimized windows", isOn: $includeMinimizedWindows)
+            } footer: {
+                SettingsFooter("Show minimized windows with an indicator and restore them when selected.")
+            }
+
+            Section {
+                Picker("Show switcher on", selection: $switcherDisplay) {
+                    ForEach(SwitcherDisplay.allCases) { display in
+                        Text(display.title).tag(display.rawValue)
+                    }
+                }
             }
 
             Section {
@@ -158,6 +178,8 @@ struct GeneralSettingsTab: View {
         // Write the defaults back so the bindings observing them update immediately.
         launchAtLogin = false
         maxWindowsToShow = 20
+        includeMinimizedWindows = false
+        switcherDisplay = SwitcherDisplay.activeWindow.rawValue
         UserDefaults.standard.set(true, forKey: PreferenceKeys.showWindowTitles)
         UserDefaults.standard.set(200.0, forKey: PreferenceKeys.thumbnailSize)
         UserDefaults.standard.set(false, forKey: PreferenceKeys.useAppIcons)
@@ -183,27 +205,37 @@ struct AppearanceSettingsTab: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Use app icons instead of previews", isOn: $useAppIcons)
-            } footer: {
-                SettingsFooter(
-                    """
-                    Show app icons instead of window thumbnails. Automatically used if Screen \
-                    Recording permission is not granted.
-                    """
+                AppearancePreview(
+                    thumbnailSize: thumbnailSize,
+                    useAppIcons: useAppIcons,
+                    showWindowTitles: showWindowTitles
                 )
+                    .frame(maxWidth: .infinity)
             }
 
             Section {
+                Toggle("Use app icons instead of previews", isOn: $useAppIcons)
                 Toggle("Show window titles", isOn: $showWindowTitles)
             } footer: {
-                SettingsFooter("Display the window title below each thumbnail.")
+                SettingsFooter("App icons are used automatically when Screen Recording access is off.")
             }
 
             Section {
+                Picker("Preview size", selection: $thumbnailSize) {
+                    Text("Small").tag(150.0)
+                    Text("Medium").tag(200.0)
+                    Text("Large").tag(275.0)
+                    if ![150.0, 200.0, 275.0].contains(thumbnailSize) {
+                        Text("Custom").tag(thumbnailSize)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(useAppIcons)
+
                 LabeledContent("Thumbnail size") {
                     HStack(spacing: 12) {
                         Slider(value: $thumbnailSize, in: 150...300, step: 25)
-                        Text("\(Int(thumbnailSize)) px")
+                        Text("\(Int(thumbnailSize)) pt")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                             .frame(width: 52, alignment: .trailing)
@@ -214,11 +246,12 @@ struct AppearanceSettingsTab: View {
                 SettingsFooter(
                     useAppIcons
                         ? "Not used while app icons are shown instead of previews."
-                        : "Adjust the size of window preview thumbnails."
+                        : "Choose a preset or fine-tune the preview size."
                 )
             }
         }
         .formStyle(.grouped)
+        .scrollDisabled(true)
     }
 }
 
@@ -306,8 +339,13 @@ enum PreferenceKeys {
     static let thumbnailSize = "thumbnailSize"
     static let maxWindowsToShow = "maxWindowsToShow"
     static let useAppIcons = "useAppIcons"
+    static let includeMinimizedWindows = "includeMinimizedWindows"
+    static let switcherDisplay = "switcherDisplay"
 
-    static let all = [launchAtLogin, showWindowTitles, thumbnailSize, maxWindowsToShow, useAppIcons]
+    static let all = [
+        launchAtLogin, showWindowTitles, thumbnailSize, maxWindowsToShow, useAppIcons,
+        includeMinimizedWindows, switcherDisplay
+    ]
 }
 
 enum SettingsLinks {
@@ -316,6 +354,7 @@ enum SettingsLinks {
     }
 
     static func openScreenRecording() {
+        _ = CGRequestScreenCaptureAccess()
         open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
     }
 
