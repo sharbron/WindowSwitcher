@@ -26,7 +26,7 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 
 ### Download (Easiest)
 
-1. Download the latest [WindowSwitcher DMG](../../releases)
+1. Download the latest [WindowSwitcher DMG](https://github.com/sharbron/WindowSwitcher/releases/latest) (`WindowSwitcher-<version>.dmg`)
 2. Open the DMG file
 3. Drag WindowSwitcher to Applications
 4. **IMPORTANT:** Run this command in Terminal:
@@ -36,9 +36,9 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 5. Launch from Applications
 6. Grant Accessibility and Screen Recording permissions when prompted
 
-⚠️ **This app is unsigned.** macOS will block it without the command above. See [INSTALL.md](INSTALL.md) for detailed instructions and alternatives.
+⚠️ **This app is not notarized by Apple yet.** macOS will block it without the command above. See [INSTALL.md](INSTALL.md) for detailed instructions and alternatives.
 
-**Why unsigned?** Code signing requires a $99/year Apple Developer account. For an open-source project, the command above is a simple alternative that tells macOS "I trust this app."
+**Why the extra step?** macOS only opens downloaded apps without a warning once Apple has notarized them, which needs a Developer ID certificate. Until then, the command above removes the download quarantine flag — it tells macOS "I trust this app."
 
 ### Build from Source
 

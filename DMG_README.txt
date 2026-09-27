@@ -4,7 +4,7 @@
 
 IMPORTANT: macOS Security Notice
 ---------------------------------
-This app is not code-signed. macOS will block it by default.
+This app is not notarized by Apple yet. macOS will block it by default.
 
 INSTALLATION STEPS:
 ---------------------------------
@@ -21,20 +21,22 @@ INSTALLATION STEPS:
    • Accessibility (required) - for Cmd+Tab monitoring
    • Screen Recording (optional) - for window previews
 
-5. If you still see a warning, right-click the app → Open → Open Anyway
+5. If you still see a warning, go to System Settings → Privacy & Security
+   and click Open Anyway
 
 
 ALTERNATIVE METHOD:
 ---------------------------------
-• Right-click WindowSwitcher.app → Open → Open Anyway
-• System Settings → Privacy & Security → Open Anyway
+• Try to open the app once, then System Settings → Privacy & Security
+  → Open Anyway (right-click → Open no longer offers this on macOS 15+)
 
 
 WHY THIS HAPPENS:
 ---------------------------------
-This app is unsigned (code signing requires a $99/year Apple Developer
-account). macOS blocks unsigned apps downloaded from the internet as
-a security measure. The command above simply tells macOS "I trust this app."
+This app is not notarized yet (that needs a Developer ID certificate).
+macOS blocks non-notarized apps downloaded from the internet as a
+security measure. The command above removes the download quarantine
+flag - it simply tells macOS "I trust this app."
 
 
 PERMISSIONS EXPLAINED:

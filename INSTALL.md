@@ -16,14 +16,14 @@ A native macOS utility that brings Windows-style window switching to Mac.
 
 ### Easy Install (Recommended)
 
-1. **Download** `WindowSwitcher-1.0.dmg`
+1. **Download** `WindowSwitcher-<version>.dmg` from the [latest release](https://github.com/sharbron/WindowSwitcher/releases/latest)
 2. **Open** the DMG file (double-click)
 3. **Drag** `WindowSwitcher.app` to your Applications folder
 4. **IMPORTANT:** Don't double-click the app yet! Follow step 5 first.
-5. **Remove quarantine** (required for unsigned apps):
+5. **Remove quarantine** (required until the app is notarized):
    - Open Terminal
    - Run: `xattr -cr /Applications/WindowSwitcher.app`
-   - Or right-click the app → Open → Open Anyway (when macOS warns)
+   - Or try to open the app once, then go to System Settings → Privacy & Security and click **Open Anyway**
 6. **Open** WindowSwitcher from Applications
 7. **Grant permissions** when macOS prompts:
    - **Accessibility** (required) - for Cmd+Tab monitoring and window activation
@@ -31,7 +31,7 @@ A native macOS utility that brings Windows-style window switching to Mac.
 
 ### Why the Extra Step?
 
-This app is not code-signed (which requires a $99/year Apple Developer account). macOS blocks unsigned apps downloaded from the internet as a security measure. The `xattr -cr` command simply tells macOS "I trust this app."
+This app is not yet notarized by Apple (which needs a Developer ID certificate). macOS blocks non-notarized apps downloaded from the internet as a security measure. The `xattr -cr` command removes the download quarantine flag — it simply tells macOS "I trust this app."
 
 ### Build from Source (Alternative)
 
@@ -126,7 +126,7 @@ To have WindowSwitcher start automatically when you log in:
 
 **"App can't be opened because it is from an unidentified developer" or "App is damaged"?**
 
-This is normal for unsigned apps. Two solutions:
+This is normal for apps that are not notarized. Two solutions:
 
 **Option 1 (Easiest):**
 ```bash
@@ -135,8 +135,8 @@ xattr -cr /Applications/WindowSwitcher.app
 Then open the app normally.
 
 **Option 2:**
-- Right-click the app → Open → Open Anyway
-- Or go to System Settings → Privacy & Security → Open Anyway
+- Try to open the app once, then go to System Settings → Privacy & Security → **Open Anyway**
+  (on macOS 15 Sequoia and later, right-click → Open no longer offers this)
 
 **Switcher doesn't appear when pressing Cmd+Tab?**
 - Ensure Accessibility permission is granted (see Setup section above)
