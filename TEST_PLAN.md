@@ -144,20 +144,15 @@ func testCmdTabTriggersCallback() {
 ```
 
 #### 7. Window Activation Tests (`WindowActivationTests.swift`)
-**Priority: HIGH**
+- [x] Delayed focus retries and verification before recording history
+- [x] Successful focus stops retries
+- [x] Failed focus has bounded retries and never records success
+- [x] New selections, cancellation, and another foreground app stop stale retries
+- [x] An unresolvable selection cancels the previous request
+- [x] Reopening the switcher cancels pending activation (`SwitcherFlowTests.swift`)
 
-```swift
-// Test Coverage Needed:
-- [ ] Bounds-based window matching
-- [ ] Title-based fallback matching
-- [ ] Accessibility API error handling
-- [ ] App activation before window focus
-- [ ] Partial activation success scenarios
-```
-
-**Critical Code Path:** `WindowInfo.swift:215-310`
-- This 95-line method needs comprehensive testing
-- Consider refactoring into smaller, testable methods
+These tests inject the focus operations and scheduler. Actual AppKit/AX behavior still
+requires the desktop checks below; matching and minimized restoration have separate suites.
 
 ---
 
@@ -233,6 +228,14 @@ func testCompleteWindowSwitchingFlow() async {
 - [ ] Escape dismisses switcher
 - [ ] Releasing Cmd activates selected window
 - [ ] Selected window is centered in view
+
+#### Foreground Activation Regression
+- [ ] Repeatedly switch between two apps, including quick Command release; the selected window accepts typing
+- [ ] Switch between two windows of one app; the chosen document comes forward even when it was not the main window
+- [ ] Select a minimized document and a persistent-search result; each receives focus after the panel closes
+- [ ] Immediately reopen the switcher after a selection; the previous request never takes focus from the new panel
+- [ ] Click a third app immediately after selecting a window; pending retries do not pull focus back
+- [ ] Switch to Finder with desktop icons visible; only real Finder windows are activation targets
 
 #### New Switching Features
 - [ ] Click between windows of the same app and different apps; Cmd+Tab selects the previously focused window

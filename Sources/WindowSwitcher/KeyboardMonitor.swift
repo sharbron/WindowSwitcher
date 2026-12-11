@@ -2,6 +2,18 @@ import Cocoa
 import Carbon
 import os.log
 
+/// The outcome of `KeyboardMonitor.checkHealth(isTrusted:)`.
+enum MonitorHealth: Equatable {
+    /// The tap exists and is enabled.
+    case running
+    /// The tap was stale or disabled and has been recreated. Any open session was abandoned.
+    case restarted
+    /// Accessibility permission is not granted, so no tap can receive events.
+    case waitingForPermission
+    /// Permission is granted but the tap could not be created.
+    case failed
+}
+
 class KeyboardMonitor: ObservableObject {
     // Accessed from both the event tap thread and main thread — always guarded by stateLock
     private var _isShowingSwitcher = false
@@ -63,6 +75,8 @@ class KeyboardMonitor: ObservableObject {
     var onCmdShiftTabPressed: (() -> Void)?
     var onTabPressed: (() -> Void)?
     var onCmdReleased: (() -> Void)?
+    /// Asked on the tap thread when Cmd+Tab would open the switcher. Must be thread safe.
+    var hasSwitchableWindows: (() -> Bool)?
     var onShiftTabPressed: (() -> Void)?
     var onEscapePressed: (() -> Void)?
     var onCharacterTyped: ((String) -> Void)?
@@ -75,13 +89,13 @@ class KeyboardMonitor: ObservableObject {
 
     /// Starts intercepting keyboard events.
     ///
-    /// Must be called from the main thread — the run loop source is attached to the current
-    /// run loop, and `stopMonitoring()` detaches it from the main one.
+    /// Call from the main thread. The tap itself is serviced on `EventTapThread`, so its
+    /// callback never waits behind main-thread work; callbacks are delivered on the main queue.
     /// - Returns: `false` if the tap could not be created, which in practice means
     ///   Accessibility permission has not been granted yet.
     @discardableResult
     func startMonitoring() -> Bool {
-        if eventTap != nil { return true }
+        if isMonitoring { return true }
         // Include the tap-disabled events so a disabled tap can be revived. macOS silently
         // disables a tap whose callback overruns its time budget; without this the app stops
         // responding to Cmd+Tab for the rest of the session.
@@ -107,12 +121,19 @@ class KeyboardMonitor: ObservableObject {
             return false
         }
 
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
+            CFMachPortInvalidate(eventTap)
+            logger.error("Failed to create a run loop source for the event tap.")
+            return false
+        }
+
         stateLock.lock()
         self.eventTap = eventTap
         stateLock.unlock()
+        runLoopSource = source
 
-        runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        CFRunLoopAddSource(EventTapThread.shared.runLoop, source, .commonModes)
+        CFRunLoopWakeUp(EventTapThread.shared.runLoop)
         CGEvent.tapEnable(tap: eventTap, enable: true)
 
         logger.info("Keyboard monitoring started successfully")
@@ -120,26 +141,75 @@ class KeyboardMonitor: ObservableObject {
     }
 
     func stopMonitoring() {
-        logger.info("Stopping keyboard monitoring")
-
         stateLock.lock()
         let tap = eventTap
         eventTap = nil
         stateLock.unlock()
-
-        if let tap = tap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let runLoopSource = runLoopSource {
-            // Use CFRunLoopGetMain() — the source was added to the main run loop in startMonitoring()
-            // Using CFRunLoopGetCurrent() here would fail if called from a non-main thread (e.g. deinit)
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
-            CFRunLoopSourceInvalidate(runLoopSource)
-        }
-        if let tap = tap {
-            CFMachPortInvalidate(tap)
-        }
+        let source = runLoopSource
         runLoopSource = nil
+
+        guard tap != nil || source != nil else { return }
+        logger.info("Stopping keyboard monitoring")
+
+        // Detach on the tap thread and wait. Once this returns no callback is mid-flight, so
+        // the unretained `self` the callback holds can never outlive this monitor.
+        EventTapThread.shared.performAndWait {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+            if let source {
+                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+                CFRunLoopSourceInvalidate(source)
+            }
+            if let tap { CFMachPortInvalidate(tap) }
+        }
+    }
+
+    // MARK: - Health
+
+    /// Whether a tap exists. It may still have been disabled by the system.
+    var isMonitoring: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return eventTap != nil
+    }
+
+    /// Whether a tap exists and the system currently has it enabled.
+    var isTapEnabled: Bool {
+        stateLock.lock()
+        let tap = eventTap
+        stateLock.unlock()
+        guard let tap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    /// Set when Accessibility was revoked while a tap existed. Main-thread confined.
+    private var permissionWasLost = false
+
+    /// Brings monitoring back to a working state, recreating the tap when it is needed.
+    ///
+    /// A tap created before Accessibility was revoked still reports itself enabled, yet
+    /// receives nothing — and keeps receiving nothing after the grant is restored. A rebuilt
+    /// ad-hoc binary hits the same state. So once trust returns, the tap is recreated rather
+    /// than trusted. Call periodically from the main thread.
+    func checkHealth(isTrusted: Bool) -> MonitorHealth {
+        guard isTrusted else {
+            if isMonitoring { permissionWasLost = true }
+            return .waitingForPermission
+        }
+        var recreated = false
+        if isMonitoring && (permissionWasLost || !isTapEnabled) {
+            logger.warning("Event tap is stale or disabled (permissionWasLost=\(self.permissionWasLost)); recreating")
+            stopMonitoring()
+            // Any half-finished gesture belonged to the dead tap.
+            isShowingSwitcher = false
+            stateLock.lock()
+            tabKeyWasPressed = false
+            commandWasDown = false
+            stateLock.unlock()
+            recreated = true
+        }
+        permissionWasLost = false
+        guard startMonitoring() else { return .failed }
+        return recreated ? .restarted : .running
     }
 
     // MARK: - Event Handling
@@ -196,9 +266,10 @@ class KeyboardMonitor: ObservableObject {
             DispatchQueue.main.async {
                 self.onCmdReleased?()
             }
-            return nil // Consume the event
         }
 
+        // Always deliver modifier changes. Swallowing the Command release left the app being
+        // switched to believing Command was still held, so its next click acted as Cmd-click.
         return Unmanaged.passUnretained(event)
     }
 
@@ -213,7 +284,7 @@ class KeyboardMonitor: ObservableObject {
         let hasCommand = flags.contains(.maskCommand)
 
         if keyCode == Self.tabKey && hasCommand {
-            return handleCmdTab(hasShift: flags.contains(.maskShift))
+            return handleCmdTab(event: event, hasShift: flags.contains(.maskShift))
         }
 
         let switcherShowing = isShowingSwitcher
@@ -293,7 +364,17 @@ class KeyboardMonitor: ObservableObject {
         DispatchQueue.main.async { self.onEscapePressed?() }
     }
 
-    private func handleCmdTab(hasShift: Bool) -> Unmanaged<CGEvent>? {
+    private func handleCmdTab(event: CGEvent, hasShift: Bool) -> Unmanaged<CGEvent>? {
+        stateLock.lock()
+        let opening = !_isShowingSwitcher
+        stateLock.unlock()
+        // With nothing to switch to, leave Cmd+Tab to the system app switcher rather than
+        // swallowing it. Asked only when opening, so later Tabs stay ours.
+        if opening, let hasSwitchableWindows, !hasSwitchableWindows() {
+            logger.info("Cmd+Tab passed through: no windows to show")
+            return Unmanaged.passUnretained(event)
+        }
+
         // Flip the "showing" flag here on the tap thread rather than waiting for the main
         // queue to run showSwitcher(). A fast Cmd+Tab+Tab would otherwise see a stale `false`
         // on the second press, route it to onCmdTabPressed, and get swallowed by the

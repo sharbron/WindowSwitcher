@@ -15,7 +15,10 @@ final class KeyboardRoutingTests: XCTestCase {
         XCTAssertNil(monitor.handleEvent(type: .keyDown, event: keyEvent(48)))
         XCTAssertNil(monitor.handleEvent(type: .keyDown, event: keyEvent(0, text: "a")))
         XCTAssertNil(monitor.handleEvent(type: .keyDown, event: keyEvent(51)))
-        XCTAssertNil(monitor.handleEvent(type: .flagsChanged, event: keyEvent(55, flags: [])))
+        // The release commits but still reaches the target app, so Command is not left stuck.
+        let release = keyEvent(55, flags: [])
+        let passed = monitor.handleEvent(type: .flagsChanged, event: release)?.takeUnretainedValue()
+        XCTAssertTrue(passed === release)
         await drainKeyboardCallbacks()
 
         XCTAssertEqual(events, ["open", "a", "delete", "commit"])

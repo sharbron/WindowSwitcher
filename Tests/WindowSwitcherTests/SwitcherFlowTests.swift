@@ -4,6 +4,14 @@ import Cocoa
 
 @MainActor
 final class SwitcherFlowTests: XCTestCase {
+    func testOpeningSwitcherCancelsPendingActivation() async {
+        let context = makeContext()
+        defer { context.cleanUp() }
+        _ = context.monitor.handleEvent(type: .keyDown, event: keyEvent(48))
+        await drainKeyboardCallbacks()
+        XCTAssertEqual(context.manager.activationCancellations, 1)
+    }
+
     func testRepeatedQuickSwitchesAlternateBetweenWindows() async {
         let context = makeContext()
         defer { context.cleanUp() }
@@ -346,6 +354,8 @@ private final class FlowContext {
 }
 
 private final class FlowWindowManager: WindowManager {
+    var activationCancellations = 0
+    override func cancelPendingActivation() { activationCancellations += 1 }
     var snapshot = [reviewWindow(1, title: "First"), reviewWindow(2, title: "Second"), reviewWindow(3, title: "Third")]
     var foreground: pid_t? = 1
     var visibleIDs: Set<CGWindowID>? = [1, 2, 3]
@@ -358,6 +368,7 @@ private final class FlowWindowManager: WindowManager {
 
     override func getWindowsViaCoreGraphics() -> [WindowInfo] { snapshot }
     override func foregroundApplicationPID() -> pid_t? { foreground }
+    override func focusedWindowLayout(for pid: pid_t) -> FocusedWindowLayout? { nil }
     override func onScreenWindowIDs() -> Set<CGWindowID>? { visibleIDs }
     override func minimizedWindows(excluding onScreen: [WindowInfo]) -> [WindowInfo] { minimizedSnapshot }
     override func minimizedVersion(of window: WindowInfo) -> WindowInfo? { minimizedSnapshot.first { $0.id == window.id } }

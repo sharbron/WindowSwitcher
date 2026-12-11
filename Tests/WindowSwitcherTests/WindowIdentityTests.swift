@@ -41,6 +41,25 @@ final class WindowIdentityTests: XCTestCase {
         XCTAssertEqual(manager.enumerations, 1, "Read the application's AX window list once per snapshot")
     }
 
+    func testExactWindowIDResolvesWindowsThatMetadataCannot() {
+        let manager = IdentityWindowManager()
+        manager.elements = [manager.first, manager.second]
+        manager.windowIDs = [manager.first: 9, manager.second: 1]
+        manager.refreshWindows()
+        XCTAssertEqual(manager.windows.first?.accessibilityElement, manager.second,
+                       "Identical title and bounds are told apart by window ID")
+    }
+
+    func testWindowOnAnotherSpaceIsNeverGivenACurrentSpaceElement() {
+        let manager = IdentityWindowManager()
+        var other = manager.window(id: 1)
+        other.isOnOtherSpace = true
+        manager.snapshot = [other]
+        manager.refreshWindows()
+        XCTAssertNil(manager.windows.first?.accessibilityElement)
+        XCTAssertEqual(manager.enumerations, 0)
+    }
+
     func testUnavailableAccessibilityKeepsTheWindowsInTheList() {
         let manager = IdentityWindowManager()
         manager.elements = nil
@@ -76,6 +95,8 @@ private final class IdentityWindowManager: WindowManager {
         enumerations += 1
         return elements
     }
+    var windowIDs: [AXUIElement: CGWindowID] = [:]
+    override func axWindowID(_ element: AXUIElement) -> CGWindowID? { windowIDs[element] }
     override func axWindowTitle(_ window: AXUIElement) -> String? { title }
     override func axWindowFrame(_ window: AXUIElement) -> CGRect? { frame }
 }

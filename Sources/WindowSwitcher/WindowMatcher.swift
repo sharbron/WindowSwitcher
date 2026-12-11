@@ -24,11 +24,29 @@ enum WindowMatcher {
 
         // A unique title still identifies a window that moved since enumeration.
         if titleMatches.count == 1 { return titleMatches.first }
-        guard titleMatches.isEmpty, boundsMatches.count == 1, let index = boundsMatches.first else {
-            return nil
-        }
+        guard titleMatches.isEmpty else { return nil }
         // Bounds alone suffice only when there is no contradictory title information.
-        let candidateTitle = candidates[index].title ?? ""
-        return window.title.isEmpty || candidateTitle.isEmpty ? index : nil
+        let compatible = boundsMatches.filter {
+            titlesAreCompatible(window.title, candidates[$0].title ?? "")
+        }
+        return compatible.count == 1 ? compatible.first : nil
+    }
+
+    /// The CG window that resolves to the focused AX candidate, if exactly one does.
+    static func focusedWindow(in windows: [WindowInfo], candidates: [Candidate], focusedIndex: Int) -> WindowInfo? {
+        let matches = windows.filter { matchingIndex(for: $0, in: candidates) == focusedIndex }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    /// Separators apps use between a window's title and the subtitle they append to it.
+    private static let subtitleSeparators = [" – ", " — ", " - "]
+
+    /// Whether two titles can name the same window. Mail's AX title is "All Inboxes – 12 messages"
+    /// while the window server reports only "All Inboxes", so a title followed by a subtitle
+    /// separator is compatible with the bare title. A plain prefix ("Notes" vs "Notes 2") is not.
+    static func titlesAreCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.isEmpty || rhs.isEmpty || lhs == rhs { return true }
+        let (short, long) = lhs.count < rhs.count ? (lhs, rhs) : (rhs, lhs)
+        return subtitleSeparators.contains { long.hasPrefix(short + $0) }
     }
 }

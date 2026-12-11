@@ -5,7 +5,10 @@ enum CapturePriority {
     /// Visible, capturable windows, the selected card first and then outward from it — the
     /// selection is the likeliest target, so its preview should be the first to turn fresh.
     static func targets(in shown: [WindowInfo], visible ids: Set<CGWindowID>, selectedIndex: Int) -> [WindowInfo] {
-        let indices = shown.indices.filter { ids.contains(shown[$0].id) && !shown[$0].isMinimized }
+        // Minimized windows and windows on other Spaces aren't on screen to capture.
+        let indices = shown.indices.filter {
+            ids.contains(shown[$0].id) && !shown[$0].isMinimized && !shown[$0].isOnOtherSpace
+        }
         return nearest(indices, to: selectedIndex).map { shown[$0] }
     }
 

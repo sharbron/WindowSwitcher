@@ -13,8 +13,8 @@ class SwitcherCoordinator: ObservableObject {
     @Published var searchQuery = ""
     @Published private(set) var isPersistentSearch = false
 
-    private let windowManager: WindowManager
-    private let keyboardMonitor: KeyboardMonitor
+    let windowManager: WindowManager
+    let keyboardMonitor: KeyboardMonitor
     private var switcherWindow: NSWindow?
     private var hostingController: NSHostingController<WindowSwitcherView>?
     private let logger = Logger(subsystem: "com.windowswitcher", category: "SwitcherCoordinator")
@@ -92,13 +92,12 @@ class SwitcherCoordinator: ObservableObject {
             self?.selectPrevious()
         }
 
+        keyboardMonitor.hasSwitchableWindows = { [windowManager] in windowManager.hasSwitchableWindows() }
         keyboardMonitor.onCmdReleased = { [weak self] in
             self?.activateSelectedWindow()
         }
 
-        keyboardMonitor.onEscapePressed = { [weak self] in
-            self?.hideSwitcher()
-        }
+        keyboardMonitor.onEscapePressed = { [weak self] in self?.hideSwitcher() }
 
         keyboardMonitor.onCharacterTyped = { [weak self] character in
             self?.handleCharacterInput(character)
@@ -132,7 +131,6 @@ class SwitcherCoordinator: ObservableObject {
     }
 
     // MARK: - Showing and Hiding
-
     private func showSwitcher(backwards: Bool = false) {
         // If switcher is already showing, don't show it again (user is holding Cmd)
         if isShowingSwitcher {
@@ -141,6 +139,7 @@ class SwitcherCoordinator: ObservableObject {
         }
 
         logger.info("Showing switcher")
+        windowManager.cancelPendingActivation()
         previousFrontmostApp = NSWorkspace.shared.frontmostApplication
 
         // Reset search query
@@ -342,7 +341,7 @@ class SwitcherCoordinator: ObservableObject {
         }
     }
 
-    private func hideSwitcher(restoringFocus restoration: FocusRestoration = .immediate) {
+    func hideSwitcher(restoringFocus restoration: FocusRestoration = .immediate) {
         logger.info("Hiding switcher")
         actionRefreshTimer?.invalidate()
         actionRefreshTimer = nil
@@ -489,7 +488,7 @@ class SwitcherCoordinator: ObservableObject {
 extension SwitcherCoordinator {
     // MARK: - Focus and Outside Clicks
 
-    private enum FocusRestoration {
+    enum FocusRestoration {
         /// Cancelled: hand focus back to the app that was frontmost before the switcher opened.
         case immediate
         /// Dismissed by a click elsewhere, which may itself be activating another app.

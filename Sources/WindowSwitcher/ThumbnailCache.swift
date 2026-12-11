@@ -82,7 +82,7 @@ final class ThumbnailCache {
     /// Captures one window outside a switcher session — typically the one just left behind.
     /// Only real screen captures are stored; an icon stand-in would overwrite a good preview.
     func captureInBackground(_ window: WindowInfo) {
-        guard !window.isMinimized, !userDefaults.bool(forKey: "useAppIcons") else { return }
+        guard !window.isMinimized, !window.isOnOtherSpace, !userDefaults.bool(forKey: "useAppIcons") else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let image: NSImage?
@@ -162,18 +162,21 @@ final class ThumbnailCache {
         let width = maxConcurrentCaptures
         captureTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            await withTaskGroup(of: (CGWindowID, NSImage?).self) { group in
+            await withTaskGroup(of: CaptureResult.self) { group in
                 var pending = snapshot[...]
                 func startNext() {
                     guard let window = pending.popFirst() else { return }
                     group.addTask { @MainActor [weak self] in
-                        guard let self else { return (window.id, nil) }
-                        if let captureImage = self.captureImage { return (window.id, await captureImage(window)) }
-                        return (window.id, await self.capture(window))
+                        guard let self else { return CaptureResult(id: window.id, image: nil) }
+                        if let captureImage = self.captureImage {
+                            return CaptureResult(id: window.id, image: await captureImage(window))
+                        }
+                        return CaptureResult(id: window.id, image: await self.capture(window))
                     }
                 }
                 for _ in 0..<width { startNext() }
-                for await (id, thumbnail) in group {
+                for await result in group {
+                    let id = result.id, thumbnail = result.image
                     guard !Task.isCancelled, self.currentGeneration() == token else {
                         group.cancelAll()
                         break
@@ -192,6 +195,14 @@ final class ThumbnailCache {
     }
 
     // MARK: - Capture
+
+    /// A finished capture, passed out of the task group. `NSImage` is only `Sendable` from
+    /// macOS 14; these images are created once and never mutated, and every child task and the
+    /// consumer run on the main actor, so no image is ever shared across threads concurrently.
+    private struct CaptureResult: @unchecked Sendable {
+        let id: CGWindowID
+        let image: NSImage?
+    }
 
     func capture(_ window: WindowInfo) async -> NSImage? {
         if userDefaults.bool(forKey: "useAppIcons") || window.isMinimized {

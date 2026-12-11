@@ -38,6 +38,35 @@ final class WindowMatchingTests: XCTestCase {
         XCTAssertNil(WindowMatcher.matchingIndex(for: window("Target"), in: [moved, moved]))
     }
 
+    func testAccessibilitySubtitleStillMatchesUniqueBounds() {
+        // Mail: CG reports "All Inboxes", AX reports the title plus its subtitle.
+        let mail = candidate("All Inboxes – 12 messages")
+        XCTAssertEqual(WindowMatcher.matchingIndex(for: window("All Inboxes"), in: [mail]), 0)
+    }
+
+    func testSubtitledWindowIsPickedFromStackedWindowsByTitle() {
+        let candidates = [candidate("New Message"), candidate("All Inboxes – 12 messages")]
+        XCTAssertEqual(WindowMatcher.matchingIndex(for: window("All Inboxes"), in: candidates), 1)
+    }
+
+    func testTwoSubtitledVariantsAtTheSameBoundsAreRejected() {
+        let candidates = [candidate("Inbox – Work"), candidate("Inbox – Home")]
+        XCTAssertNil(WindowMatcher.matchingIndex(for: window("Inbox"), in: candidates))
+    }
+
+    func testSubtitleWithoutMatchingBoundsIsNotEnough() {
+        let moved = WindowMatcher.Candidate(bounds: .zero, title: "All Inboxes – 12 messages")
+        XCTAssertNil(WindowMatcher.matchingIndex(for: window("All Inboxes"), in: [moved]))
+    }
+
+    func testTitleCompatibility() {
+        XCTAssertTrue(WindowMatcher.titlesAreCompatible("Inbox", "Inbox — 3 messages"))
+        XCTAssertTrue(WindowMatcher.titlesAreCompatible("Inbox - 3 messages", "Inbox"))
+        XCTAssertTrue(WindowMatcher.titlesAreCompatible("", "Anything"))
+        XCTAssertFalse(WindowMatcher.titlesAreCompatible("Notes", "Notes 2"))
+        XCTAssertFalse(WindowMatcher.titlesAreCompatible("Target", "Other"))
+    }
+
     private func candidate(_ title: String) -> WindowMatcher.Candidate {
         WindowMatcher.Candidate(bounds: bounds, title: title)
     }

@@ -27,6 +27,7 @@ Sources/WindowSwitcher/
 ├── WindowSwitcherApp.swift      # App entry, menu bar, delegate
 ├── AppState.swift               # State management
 ├── WindowInfo.swift             # Window data model & WindowManager
+├── SkyLight.swift               # Private Space/window-focus APIs, resolved at runtime
 ├── ThumbnailCache.swift         # Window preview capture scheduling & caching
 ├── CapturePriority.swift        # Which cards get live captures, and in what order
 ├── KeyboardMonitor.swift        # Keyboard event handling
@@ -65,6 +66,63 @@ Sources/WindowSwitcher/
 - **Accessibility**: Required for keyboard monitoring and window activation
 - **Screen Recording**: Optional for window previews (falls back to app icons)
 - Uses native macOS permission prompts only (no custom alerts)
+
+## Reliability (2026-12-04)
+
+- The keyboard event tap is serviced on `EventTapThread`, not the main run loop. Its callback
+  only reads locked state and dispatches to main, so main-thread AX work no longer delays
+  system-wide typing or gets the tap disabled for overrunning its budget.
+- `WindowActivation.configureGlobalAccessibilityTimeout()` caps every AX request at 0.3s at
+  launch. Per-element timeouts did not cover window or button elements, which otherwise wait
+  the system default of about 6s on a hung app.
+- `AppDelegate` checks `KeyboardMonitor.checkHealth(isTrusted:)` every second for the app's
+  lifetime. A disabled tap, or one that outlived a revoked permission, is recreated. The menu
+  bar shows the status, with a warning icon and a "Restart Keyboard Monitoring" item.
+
+## Activation Reliability (2026-12-10)
+
+- If the selected card can't be matched to exactly one AX window, `activateWindow` brings its
+  app forward (unhiding it) instead of returning you to the previous app. The exact-window
+  path is unchanged, and the fallback is not recorded in the order history.
+- The Command release that commits a switch is passed through, not consumed. Swallowing it
+  left the target app believing Command was held, so its next click acted as Cmd-click.
+- Focus history records the app's AX focused window (`WindowManager+FocusHistory.swift`),
+  matched back to its CG window. CG's front-to-back order can lag a switch between two
+  windows of the same app, so it is only the fallback.
+- Order history is stamped with the kernel boot time (`HistoryEpoch`) and discarded on load if
+  it came from another boot, because window IDs are reissued after a restart. History saved
+  before this change has no stamp, so it is discarded once.
+- Cmd+Tab passes through to the system app switcher when no window qualifies. The tap asks
+  `WindowManager.hasSwitchableWindows()` (a window server read, safe on the tap thread) only
+  when opening. With minimized windows enabled it always opens, because finding minimized
+  windows needs accessibility calls that are too slow for the tap.
+
+## Other Spaces via private APIs (2026-12-10)
+
+`SkyLight.swift` wraps private window-server (SkyLight) and HIServices calls, the same ones
+AltTab uses. Every symbol is resolved with `dlsym`, never linked. If an update removes one, the
+feature it backs turns off instead of the app failing to launch. No new permission or
+entitlement is needed. `OtherSpacesTests.testPrivateSpaceQueriesWorkOnThisSystem` fails if the
+symbols disappear.
+
+- **Listing** (`WindowManager+Availability.swift`): `CGSCopyManagedDisplaySpaces` gives the
+  desktop and full-screen Spaces no display is showing. `CGSCopyWindowsWithOptionsAndTags` with
+  option 2 then lists only the windows *ordered in* on them. Ordered-out windows (hidden but
+  kept, which apps leave around in large numbers) and minimized windows are excluded, and
+  `CGSCopySpacesForWindows` alone cannot do that: a freshly ordered-out window still reports
+  its Space. These cards set `isOnOtherSpace`. They are never captured live and show the
+  preview taken when they lost focus, or the app icon. They have no close or minimize actions,
+  because AX can't reach them. The setting is `includeOtherSpaces`, on by default via
+  `PreferenceKeys.registerDefaults()`, with a toggle in General settings.
+- **Activation**: an other-Space window, or any window AX can't match, is raised by window ID
+  with `_SLPSSetFrontProcessWithOptions` plus two `SLPSPostEventRecordTo` key-window records.
+  This switches Space. Bringing the app forward is the last resort. Verified live on the
+  current Space (Mail raised its exact window). It could not be verified on a second Space,
+  because this Mac had only one.
+- **Exact identity**: `_AXUIElementGetWindow` maps an AX element to its CG window ID. Matching
+  (`findAccessibilityWindow`, `retainingWindowIdentities`, focus history) tries the exact ID
+  first, and bounds/title matching is the fallback.
+- Minimized windows on other Spaces are not listed.
 
 ## Current Behavior (2026-09-11)
 
@@ -182,9 +240,8 @@ Sources/WindowSwitcher/
   KeyboardMonitor, SwitcherCoordinator and Preferences. Verify with `swift test` — the suite
   was unbuildable between 2025-11-08 and 2026-08-29, so treat any coverage figure as stale
   unless you have just run it.
-- ✅ **Code Review**: Comprehensive review with CODE_REVIEW.md documenting all issues
 - ✅ **SwiftLint**: Integration with passing checks
-- ✅ **Documentation**: Added TEST_PLAN.md, PREFERENCES_REVIEW.md, Tests/README.md
+- ✅ **Documentation**: Added TEST_PLAN.md and Tests/README.md
 - ✅ **Git**: Clean commit history with descriptive messages
 
 ## Building the App
@@ -272,19 +329,21 @@ once more after such a switch.
 
 ### Entitlements Required
 
-```xml
-<!-- WindowSwitcher.entitlements -->
-<key>com.apple.security.device.audio-input</key>
-<false/>
-```
-
-No special entitlements required for unsigned builds. For distribution, add code signing entitlements.
+None. `WindowSwitcher.entitlements` only records that the app is not sandboxed, and
+`create_app.sh` signs without passing it to `codesign`. The app does not send Apple Events, so
+it declares neither the automation entitlement nor `NSAppleEventsUsageDescription` (both were
+removed 2026-12-10). Its only privacy permissions are Accessibility and, for previews, Screen
+Recording.
 
 ## Known Limitations
 
 1. **Screen Recording Permission**: Required for window previews. Falls back to app icons if denied.
 2. **Window Matching**: Combines bounds (5pt tolerance) and title, rejecting ambiguous matches.
    Minimized windows discovered through AX retain an exact element for actions.
+   Some apps add a subtitle to the AX title but not to the CG title. Mail, for example, reports
+   "All Inboxes – 12 messages" against CG's "All Inboxes". A title followed by " – ", " — " or
+   " - " therefore counts as compatible with the bare title when the bounds also match
+   (2026-12-10). Before this change, Mail windows silently failed to activate.
 3. **Finder's empty AXWindows**: Finder returns an empty `kAXWindows` array even with windows
    open — the call succeeds and simply returns nothing. Its windows are reachable only as
    `AXWindow`-role children of the app element, so `getAccessibilityWindows` falls back to

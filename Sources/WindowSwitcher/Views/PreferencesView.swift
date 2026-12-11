@@ -77,6 +77,7 @@ struct GeneralSettingsTab: View {
     @AppStorage("launchAtLogin") private var launchAtLogin: Bool = false
     @AppStorage("maxWindowsToShow") private var maxWindowsToShow: Double = 20
     @AppStorage("includeMinimizedWindows") private var includeMinimizedWindows = false
+    @AppStorage("includeOtherSpaces") private var includeOtherSpaces = true
     @AppStorage("switcherDisplay") private var switcherDisplay = SwitcherDisplay.activeWindow.rawValue
 
     private let logger = Logger(subsystem: "com.windowswitcher", category: "Preferences")
@@ -96,6 +97,12 @@ struct GeneralSettingsTab: View {
                 Toggle("Include minimized windows", isOn: $includeMinimizedWindows)
             } footer: {
                 SettingsFooter("Show minimized windows with an indicator and restore them when selected.")
+            }
+
+            Section {
+                Toggle("Include windows from other Spaces", isOn: $includeOtherSpaces)
+            } footer: {
+                SettingsFooter("Show windows on other desktops and in full-screen apps. Choosing one switches Space.")
             }
 
             Section {
@@ -179,6 +186,7 @@ struct GeneralSettingsTab: View {
         launchAtLogin = false
         maxWindowsToShow = 20
         includeMinimizedWindows = false
+        includeOtherSpaces = true
         switcherDisplay = SwitcherDisplay.activeWindow.rawValue
         UserDefaults.standard.set(true, forKey: PreferenceKeys.showWindowTitles)
         UserDefaults.standard.set(200.0, forKey: PreferenceKeys.thumbnailSize)
@@ -341,10 +349,16 @@ enum PreferenceKeys {
     static let useAppIcons = "useAppIcons"
     static let includeMinimizedWindows = "includeMinimizedWindows"
     static let switcherDisplay = "switcherDisplay"
+    /// Registered as true at launch (`registerDefaults`), so it is on unless turned off.
+    static let includeOtherSpaces = "includeOtherSpaces"
+
+    static func registerDefaults(in defaults: UserDefaults = .standard) {
+        defaults.register(defaults: [includeOtherSpaces: true])
+    }
 
     static let all = [
         launchAtLogin, showWindowTitles, thumbnailSize, maxWindowsToShow, useAppIcons,
-        includeMinimizedWindows, switcherDisplay
+        includeMinimizedWindows, switcherDisplay, includeOtherSpaces
     ]
 }
 

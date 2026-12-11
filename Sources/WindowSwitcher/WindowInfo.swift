@@ -14,6 +14,8 @@ struct WindowInfo: Identifiable, Equatable {
     /// Resolved once during enumeration so SwiftUI bodies never hit NSRunningApplication.
     var appIcon: NSImage?
     var isMinimized = false
+    /// On a desktop or full-screen Space that no display is showing. Never live-captured.
+    var isOnOtherSpace = false
     /// Verified when enumerated; remains the action target even if the title or bounds change.
     var accessibilityElement: AXUIElement?
 
@@ -36,6 +38,7 @@ class WindowManager: ObservableObject {
     private let activationPersistenceQueue = DispatchQueue(label: "com.windowswitcher.recency")
     private var focusMonitor: FocusMonitor?
     private let minimizedCatalog = MinimizedWindowCatalog()
+    private let activationRetrier: WindowActivationRetrier
 
     /// Apps whose AX window query recently timed out, with when to try them again. Enumeration
     /// skips them so one hung app cannot stall every Cmd+Tab; actions still query directly.
@@ -45,11 +48,15 @@ class WindowManager: ObservableObject {
 
     private static let activationOrderKey = "windowActivationOrder"
 
-    // UserDefaults instance for testing/dependency injection
     private let userDefaults: UserDefaults
+    private let bootTime: TimeInterval?
 
-    init(userDefaults: UserDefaults = .standard) {
+    init(userDefaults: UserDefaults = .standard,
+         activationRetrier: WindowActivationRetrier = .init(),
+         bootTime: TimeInterval? = HistoryEpoch.currentBootTime()) {
         self.userDefaults = userDefaults
+        self.bootTime = bootTime
+        self.activationRetrier = activationRetrier
         self.thumbnails = ThumbnailCache(userDefaults: userDefaults)
         loadActivationHistory()
     }
@@ -73,6 +80,10 @@ class WindowManager: ObservableObject {
         thumbnails.prewarm()
     }
 
+    var switchableWindowsIncludeMinimized: Bool { userDefaults.bool(forKey: PreferenceKeys.includeMinimizedWindows) }
+    var switchableWindowsIncludeOtherSpaces: Bool { userDefaults.bool(forKey: PreferenceKeys.includeOtherSpaces) }
+    func captureInBackground(_ window: WindowInfo) { thumbnails.captureInBackground(window) }
+
     func getAppIconForWindow(_ window: WindowInfo) -> NSImage? {
         ThumbnailCache.appIcon(for: window)
     }
@@ -93,6 +104,9 @@ class WindowManager: ObservableObject {
     // MARK: - Activation History
 
     private func loadActivationHistory() {
+        let savedBoot = userDefaults.object(forKey: HistoryEpoch.defaultsKey) as? TimeInterval
+        // Window IDs from before a restart name unrelated windows now; start fresh instead.
+        guard HistoryEpoch.isCurrent(saved: savedBoot, current: bootTime) else { return }
         if let saved = userDefaults.array(forKey: Self.activationOrderKey) as? [UInt32] {
             activationLock.lock()
             windowActivationOrder = saved.map { CGWindowID($0) }
@@ -110,6 +124,7 @@ class WindowManager: ObservableObject {
     func flushActivationHistory() {
         activationPersistenceQueue.sync {
             userDefaults.set(currentActivationOrderForStorage(), forKey: Self.activationOrderKey)
+            userDefaults.set(bootTime, forKey: HistoryEpoch.defaultsKey)
         }
     }
 
@@ -122,8 +137,9 @@ class WindowManager: ObservableObject {
         }
         let orderToSave = windowActivationOrder.map { UInt32($0) }
         // Save off the hot path. Capture userDefaults directly so the write always lands.
-        activationPersistenceQueue.async { [userDefaults = self.userDefaults] in
+        activationPersistenceQueue.async { [userDefaults = self.userDefaults, bootTime = self.bootTime] in
             userDefaults.set(orderToSave, forKey: Self.activationOrderKey)
+            userDefaults.set(bootTime, forKey: HistoryEpoch.defaultsKey)
         }
         activationLock.unlock()
     }
@@ -136,18 +152,10 @@ class WindowManager: ObservableObject {
     }
 
     /// The window focused at the last focus change. Main-thread confined, like FocusMonitor.
-    private var lastFocusedWindow: WindowInfo?
+    var lastFocusedWindow: WindowInfo?
 
-    func recordFocusedWindow(in pid: pid_t) {
-        guard pid != ProcessInfo.processInfo.processIdentifier, foregroundApplicationPID() == pid,
-              let window = getWindowsViaCoreGraphics().first(where: { $0.ownerPID == pid }) else { return }
-        recordWindowActivation(window.id)
-        // The window just left is the likeliest Cmd+Tab target; capture it so its card is current.
-        if let previous = lastFocusedWindow, previous.id != window.id {
-            thumbnails.captureInBackground(previous)
-        }
-        lastFocusedWindow = window
-    }
+    /// The app's AX windows and which one it reports as focused. Overridable for tests.
+    func focusedWindowLayout(for pid: pid_t) -> FocusedWindowLayout? { readFocusedWindowLayout(for: pid) }
 
     // MARK: - Window Enumeration
 
@@ -159,6 +167,10 @@ class WindowManager: ObservableObject {
         let foregroundPID = foregroundApplicationPID()
         foregroundWindowID = windowList.first { $0.ownerPID == foregroundPID }?.id
         if let foregroundWindowID { recordWindowActivation(foregroundWindowID) }
+        if userDefaults.bool(forKey: PreferenceKeys.includeOtherSpaces) {
+            let listed = Set(windowList.map(\.id))
+            windowList += getOtherSpaceWindows().filter { !listed.contains($0.id) }
+        }
         if userDefaults.bool(forKey: PreferenceKeys.includeMinimizedWindows) {
             windowList += minimizedWindows(excluding: windowList)
         }
@@ -206,65 +218,42 @@ class WindowManager: ObservableObject {
     }
 
     func getWindowsViaCoreGraphics() -> [WindowInfo] {
-        var windowList: [WindowInfo] = []
-
         let options: CGWindowListOption = [.excludeDesktopElements, .optionOnScreenOnly]
         guard let windowInfoList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
             logger.error("Failed to get window list from CGWindowListCopyWindowInfo")
             return []
         }
-
         logger.info("Found \(windowInfoList.count) visible windows via CoreGraphics")
+        return windowInfoList.compactMap(makeWindowInfo)
+    }
 
-        for windowInfo in windowInfoList {
-            guard let windowID = windowInfo[kCGWindowNumber as String] as? CGWindowID,
-                  let ownerPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
-                  let bounds = windowInfo[kCGWindowBounds as String] as? [String: CGFloat],
-                  let layer = windowInfo[kCGWindowLayer as String] as? Int,
-                  let isOnScreen = windowInfo[kCGWindowIsOnscreen as String] as? Bool else {
-                continue
-            }
+    /// Windows on Spaces no display is showing. Overridable for tests; see +Spaces.
+    func getOtherSpaceWindows() -> [WindowInfo] { readOtherSpaceWindows() }
 
-            // Skip windows with layer != 0 (menu bars, dock, etc.)
-            guard layer == 0 else { continue }
+    /// Builds a card from a CG window description, or nil if it isn't a switchable window.
+    func makeWindowInfo(from windowInfo: [String: Any]) -> WindowInfo? {
+        guard let windowID = windowInfo[kCGWindowNumber as String] as? CGWindowID,
+              let ownerPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
+              let bounds = windowInfo[kCGWindowBounds as String] as? [String: CGFloat],
+              let layer = windowInfo[kCGWindowLayer as String] as? Int,
+              Self.isSwitchable(layer: layer, bounds: bounds) else { return nil }
 
-            // Resolve the app once here — doing it in a SwiftUI body re-queries on every render.
-            let runningApp = NSRunningApplication(processIdentifier: ownerPID)
-            let appName = runningApp?.localizedName ?? "Unknown"
-
-            // Get window title from CGWindowListCopyWindowInfo
-            let windowTitle = windowInfo[kCGWindowName as String] as? String ?? ""
-
-            let rect = CGRect(
-                x: bounds["X"] ?? 0,
-                y: bounds["Y"] ?? 0,
-                width: bounds["Width"] ?? 0,
-                height: bounds["Height"] ?? 0
-            )
-
-            // Skip very small windows (likely helper windows or popups)
-            // Minimum size: 100x100 pixels
-            guard rect.width >= 100 && rect.height >= 100 else {
-                logger.debug("Skipping small window: \(windowTitle) (\(rect.width)x\(rect.height))")
-                continue
-            }
-
-            let window = WindowInfo(
-                id: windowID,
-                ownerPID: ownerPID,
-                title: windowTitle,
-                appName: appName,
-                bounds: rect,
-                layer: layer,
-                isOnScreen: isOnScreen,
-                thumbnail: thumbnails.image(for: windowID),
-                appIcon: runningApp?.icon
-            )
-
-            windowList.append(window)
-        }
-
-        return windowList
+        // Resolve the app once here — doing it in a SwiftUI body re-queries on every render.
+        let runningApp = NSRunningApplication(processIdentifier: ownerPID)
+        let origin = CGPoint(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0)
+        let rect = CGRect(origin: origin, size: CGSize(width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0))
+        return WindowInfo(
+            id: windowID,
+            ownerPID: ownerPID,
+            title: windowInfo[kCGWindowName as String] as? String ?? "",
+            appName: runningApp?.localizedName ?? "Unknown",
+            bounds: rect,
+            layer: layer,
+            // Absent, not false, for windows that are off screen.
+            isOnScreen: windowInfo[kCGWindowIsOnscreen as String] as? Bool ?? false,
+            thumbnail: thumbnails.image(for: windowID),
+            appIcon: runningApp?.icon
+        )
     }
 
     /// A failed query is distinct from an empty desktop: never remove cards on query failure.
@@ -278,30 +267,63 @@ class WindowManager: ObservableObject {
 
     // MARK: - Window Activation
 
-    /// Returns false if nothing was activated, so the caller can hand focus back.
+    func cancelPendingActivation() { activationRetrier.cancel() }
+
+    /// Returns whether an activation request could be started. Actual focus is verified
+    /// asynchronously; sending an AppKit or AX request does not mean the window is frontmost.
     @discardableResult
     func activateWindow(_ window: WindowInfo) -> Bool {
+        cancelPendingActivation()
         logger.info("Attempting to activate window: \(window.title) from app: \(window.appName)")
 
-        // Get the running application
-        guard let app = getRunningApp(for: window) else {
-            return false
-        }
+        guard let app = getRunningApp(for: window) else { return false }
 
-        // Resolve first: activating the app alone can raise a different document.
-        guard let axWindow = prepareWindowForActivation(window, in: app) else {
-            logger.warning("Could not unambiguously match window: \(window.title)")
-            return false
+        // Resolve first: activating the app alone can raise a different document. Windows on
+        // other Spaces have no reachable AX element, so they always take the by-ID path.
+        guard !window.isOnOtherSpace, let axWindow = prepareWindowForActivation(window, in: app) else {
+            // Synthetic IDs (minimized windows CG never listed) are not window-server IDs.
+            if !minimizedCatalog.isSyntheticID(window.id) && focusWindowByID(window) { return true }
+            logger.warning("No unambiguous match for \(window.title); activating \(window.appName)")
+            activateApplication(app)
+            return true
         }
-        app.activate(options: [.activateIgnoringOtherApps])
-        focusWindow(axWindow, for: app, window: window)
-        // Synthetic IDs are reissued from the same range after a relaunch, so persisting one
-        // would promote an unrelated window. The restored window's real ID arrives through
-        // FocusMonitor once it is on screen.
-        if !minimizedCatalog.isSyntheticID(window.id) {
-            recordWindowActivation(window.id)
-        }
+        let previousPID = foregroundApplicationPID()
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        activationRetrier.start(
+            attempt: { [weak self] in self?.focusWindow(axWindow, for: app, window: window) },
+            isFocused: { [weak self] in self?.isWindowFocused(axWindow, in: app) == true },
+            shouldContinue: { [weak self] in
+                guard let self, !app.isTerminated else { return false }
+                let foreground = self.foregroundApplicationPID()
+                // A different app taking focus means the user has moved on.
+                return foreground == previousPID || foreground == ownPID || foreground == app.processIdentifier
+            },
+            completion: { [weak self] succeeded in
+                guard let self else { return }
+                guard succeeded else {
+                    self.logger.warning("Window did not gain focus after retries: \(window.title)")
+                    return
+                }
+                self.logger.info("Verified window activation: \(window.title)")
+                // Synthetic IDs are reissued after relaunch. FocusMonitor records the real
+                // CG ID once a restored window is on screen.
+                if !self.minimizedCatalog.isSyntheticID(window.id) { self.recordWindowActivation(window.id) }
+            }
+        )
         return true
+    }
+
+    func activateApplication(_ app: NSRunningApplication) { WindowActivation.activateApplication(app) }
+    /// Brings the exact window forward by window-server ID, switching Space if needed.
+    func focusWindowByID(_ window: WindowInfo) -> Bool { SkyLight.focusWindow(window.id, ownerPID: window.ownerPID) }
+    func axWindowID(_ element: AXUIElement) -> CGWindowID? { SkyLight.windowID(of: element) }
+
+    func focusWindow(_ axWindow: AXUIElement, for app: NSRunningApplication, window: WindowInfo) {
+        WindowActivation.requestFocus(axWindow, for: app)
+    }
+
+    func isWindowFocused(_ window: AXUIElement, in app: NSRunningApplication) -> Bool {
+        foregroundApplicationPID() == app.processIdentifier && WindowActivation.hasFocusedWindow(window, in: app)
     }
 
     func prepareWindowForActivation(_ window: WindowInfo, in app: NSRunningApplication) -> AXUIElement? {
@@ -312,7 +334,6 @@ class WindowManager: ObservableObject {
 
     // MARK: - Window Activation Helper Methods
 
-    /// Gets the NSRunningApplication for the given window
     private func getRunningApp(for window: WindowInfo) -> NSRunningApplication? {
         guard let app = NSRunningApplication(processIdentifier: window.ownerPID) else {
             logger.error("Failed to get NSRunningApplication for PID: \(window.ownerPID)")
@@ -335,8 +356,10 @@ class WindowManager: ObservableObject {
             markUnresponsive(app.processIdentifier)
             return nil
         }
-        if windowsResult == .success, let axWindows = windowsValue as? [AXUIElement], !axWindows.isEmpty {
-            return axWindows
+        if windowsResult == .success, let axWindows = windowsValue as? [AXUIElement] {
+            // Finder may include its desktop scroll area even in AXWindows.
+            let windows = axWindows.filter { role(of: $0) == kAXWindowRole }
+            if !windows.isEmpty { return windows }
         }
 
         // Finder reports an EMPTY kAXWindows array even with windows open — the call succeeds,
@@ -392,39 +415,15 @@ class WindowManager: ObservableObject {
         guard let axWindows = getAccessibilityWindows(for: app) else {
             return nil
         }
+        // The window server ID is exact. Bounds and title are only a fallback for when the
+        // private lookup is unavailable or an element has no window ID.
+        if let exact = axWindows.first(where: { axWindowID($0) == window.id }) { return exact }
 
         let candidates = axWindows.map { element in
             WindowMatcher.Candidate(bounds: axWindowFrame(element), title: axWindowTitle(element))
         }
         guard let index = WindowMatcher.matchingIndex(for: window, in: candidates) else { return nil }
         return axWindows[index]
-    }
-
-    /// Converts an accessibility attribute to an `AXValue`, or nil if it is some other type.
-    ///
-    /// The accessibility API returns position and size as an opaque `AXValue`, never as a
-    /// bridged `CGPoint`/`CGSize` — casting the `AnyObject` straight to `CGPoint` always
-    /// yields nil, which silently disables any matching built on it.
-    private func asAXValue(_ value: AnyObject?) -> AXValue? {
-        guard let value = value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        // Cast is safe: the CFTypeID was verified to be AXValue immediately above.
-        // A conditional `as?` cast is rejected by the compiler for CoreFoundation types.
-        // swiftlint:disable:next force_cast
-        return (value as! AXValue)
-    }
-
-    private func cgPoint(from value: AnyObject?) -> CGPoint? {
-        guard let axValue = asAXValue(value) else { return nil }
-        var point = CGPoint.zero
-        guard AXValueGetValue(axValue, .cgPoint, &point) else { return nil }
-        return point
-    }
-
-    private func cgSize(from value: AnyObject?) -> CGSize? {
-        guard let axValue = asAXValue(value) else { return nil }
-        var size = CGSize.zero
-        guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
-        return size
     }
 
     /// Reads an accessibility window's frame in global (top-left origin) coordinates,
@@ -441,8 +440,8 @@ class WindowManager: ObservableObject {
             return nil
         }
 
-        guard let position = cgPoint(from: positionValue),
-              let size = cgSize(from: sizeValue) else {
+        guard let position = AXGeometry.cgPoint(from: positionValue),
+              let size = AXGeometry.cgSize(from: sizeValue) else {
             return nil
         }
 
@@ -476,32 +475,6 @@ extension WindowManager {
         let result = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
         if result == .invalidUIElement { return false }
         return result == .success ? (value as? String) == kAXWindowRole : nil
-    }
-
-    /// Focuses the given accessibility window
-    private func focusWindow(_ axWindow: AXUIElement, for app: NSRunningApplication, window: WindowInfo) {
-        let appElement = AXUIElementCreateApplication(app.processIdentifier)
-
-        // Perform window activation actions
-        let raiseResult = AXUIElementPerformAction(axWindow, kAXRaiseAction as CFString)
-        let frontmostAttr = kAXFrontmostAttribute as CFString
-        let frontmostResult = AXUIElementSetAttributeValue(appElement, frontmostAttr, kCFBooleanTrue)
-        let focusAttr = kAXFocusedWindowAttribute as CFString
-        let focusResult = AXUIElementSetAttributeValue(appElement, focusAttr, axWindow as CFTypeRef)
-
-        // Log results
-        if raiseResult == .success && frontmostResult == .success && focusResult == .success {
-            logger.info("Successfully activated window: \(window.title)")
-        } else {
-            logger.warning(
-                """
-                Window activation partially failed. \
-                Raise: \(raiseResult.rawValue), \
-                Frontmost: \(frontmostResult.rawValue), \
-                Focus: \(focusResult.rawValue)
-                """
-            )
-        }
     }
 
     // MARK: - Window Actions

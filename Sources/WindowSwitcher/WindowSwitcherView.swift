@@ -181,8 +181,10 @@ struct WindowSwitcherView: View {
             useAppIcon: useAppIcons,
             showWindowTitles: showWindowTitles,
             onSelect: { onSelect(window) },
-            onClose: onCloseWindow.map { action in { action(window) } },
-            onMinimize: window.isMinimized ? nil : onMinimizeWindow.map { action in { action(window) } }
+            // Accessibility can't reach a window on another Space, so it can't be closed or minimized.
+            onClose: window.isOnOtherSpace ? nil : onCloseWindow.map { action in { action(window) } },
+            onMinimize: window.isMinimized || window.isOnOtherSpace
+                ? nil : onMinimizeWindow.map { action in { action(window) } }
         )
         .onHover { hoveredWindowID = $0 ? window.id : nil }
     }
