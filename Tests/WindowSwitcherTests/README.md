@@ -470,7 +470,6 @@ When adding new tests:
 
 Refer to:
 - [TEST_PLAN.md](../../TEST_PLAN.md) - Detailed testing strategy
-- [CODE_REVIEW.md](../../CODE_REVIEW.md) - Code quality findings
 - [CLAUDE.md](../../CLAUDE.md) - Project architecture
 
 ---
