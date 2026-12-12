@@ -29,16 +29,10 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 1. Download the latest [WindowSwitcher DMG](https://github.com/sharbron/WindowSwitcher/releases/latest) (`WindowSwitcher-<version>.dmg`)
 2. Open the DMG file
 3. Drag WindowSwitcher to Applications
-4. **IMPORTANT:** Run this command in Terminal:
-   ```bash
-   xattr -cr /Applications/WindowSwitcher.app
-   ```
-5. Launch from Applications
-6. Grant Accessibility and Screen Recording permissions when prompted
+4. Launch from Applications
+5. Grant Accessibility permission when prompted, and Screen Recording if you want window previews
 
-⚠️ **This app is not notarized by Apple yet.** macOS will block it without the command above. See [INSTALL.md](INSTALL.md) for detailed instructions and alternatives.
-
-**Why the extra step?** macOS only opens downloaded apps without a warning once Apple has notarized them, which needs a Developer ID certificate. Until then, the command above removes the download quarantine flag — it tells macOS "I trust this app."
+Version 1.1.0 and later are notarized by Apple, so they open without a security workaround. See [INSTALL.md](INSTALL.md) for details.
 
 ### Build from Source
 
@@ -204,20 +198,13 @@ This creates `WindowSwitcher-<app version>.dmg`, reading the version from the si
 - A symbolic link to the Applications folder
 - Installation instructions
 
-### Code Signing (Optional)
+### Notarized Release
 
-For distribution outside the Mac App Store, sign your app:
+`./create_release.sh` builds for Apple silicon and Intel, signs with a Developer ID Application certificate, notarizes the app and DMG with Apple, and staples both. It needs that certificate in your keychain and a saved login:
 
 ```bash
-codesign --deep --force --sign "Developer ID Application: Your Name" \
-  WindowSwitcher.app
+xcrun notarytool store-credentials notarytool
 ```
-
-For full notarization (required for Gatekeeper approval):
-1. Sign with Developer ID certificate
-2. Notarize with Apple: `xcrun notarytool submit`
-3. Staple the notarization ticket
-4. See Apple's [notarization documentation](https://developer.apple.com/documentation/security/notarizing_macos_software_before_distribution)
 
 ## Contributing
 

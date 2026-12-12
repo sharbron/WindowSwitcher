@@ -39,7 +39,13 @@ fi
 
 # Build release version using Swift Package Manager
 echo "Building release version..."
-swift build -c release
+# UNIVERSAL=1 builds for Apple silicon and Intel; the default is this Mac's architecture only.
+BUILD_ARGS=(-c release)
+if [ "${UNIVERSAL:-0}" = "1" ]; then
+    BUILD_ARGS+=(--arch arm64 --arch x86_64)
+fi
+swift build "${BUILD_ARGS[@]}"
+BIN_DIR=$(swift build "${BUILD_ARGS[@]}" --show-bin-path)
 
 # Create app bundle structure
 APP_BUNDLE="${APP_NAME}.app"
@@ -51,7 +57,7 @@ mkdir -p "$APP_DIR/Resources"
 
 # Copy executable
 echo "Creating app bundle..."
-cp .build/release/$APP_NAME "$APP_DIR/MacOS/"
+cp "$BIN_DIR/$APP_NAME" "$APP_DIR/MacOS/"
 
 # Copy Info.plist
 cp Sources/WindowSwitcher/Info.plist "$APP_DIR/"

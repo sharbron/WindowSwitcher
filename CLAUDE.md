@@ -266,7 +266,10 @@ INSTALL_DIR=~/Applications ./create_app.sh
 # Manual build
 swift build -c release
 
-# Create DMG for distribution
+# Universal, signed and notarized DMG for sharing (does not install or publish)
+./create_release.sh
+
+# Un-notarized DMG from the existing bundle
 ./create_dmg.sh
 ```
 
@@ -313,7 +316,7 @@ once more after such a switch.
 
 ### Build Output
 - **App Bundle**: `WindowSwitcher.app` (~880 KB), also installed to `/Applications`
-- **DMG**: `WindowSwitcher-1.0.dmg` (for distribution)
+- **DMG**: `WindowSwitcher-<version>.dmg` (for distribution)
 
 ## Configuration
 
@@ -404,32 +407,18 @@ log stream --predicate 'subsystem == "com.windowswitcher"' --level debug
 
 ## Distribution
 
-### Unsigned Distribution (Current)
-1. Build with `./create_app.sh`
-2. Clear quarantine: `xattr -cr WindowSwitcher.app`
-3. Ad-hoc code signature applied automatically
+`./create_release.sh` produces the DMG to share (2026-12-12). It builds arm64 and x86_64, signs
+with Developer ID, notarizes and staples the app, then signs, notarizes and staples the DMG, and
+checks both with `spctl`. The app is stapled separately so it still opens offline once copied out.
 
-Users must run: `xattr -cr /Applications/WindowSwitcher.app` on first install. Notarizing
-removes that requirement.
+It needs two things in the keychain:
+- The **Developer ID Application: Steven Harbron (Z6DXAU76CA)** certificate. Xcode refused to
+  create it ("only the Account Holder") although the account is the holder; a certificate request
+  from Keychain Access uploaded to the developer website worked.
+- A saved login named `notarytool`, from `xcrun notarytool store-credentials notarytool`.
 
-### Signed Distribution (Future)
-
-Local builds are already signed with an **Apple Development** certificate, which is enough to
-run on this machine and to keep permissions across rebuilds. Distributing to anyone else needs
-a **Developer ID Application** certificate, which is a different certificate type and is not
-currently installed — create it in the Apple Developer portal (Certificates > Developer ID
-Application) or via Xcode > Settings > Accounts > Manage Certificates, then:
-
-1. `SIGN_IDENTITY="Developer ID Application: ..." ./create_app.sh`
-   (the script adds `--options runtime --timestamp` automatically for Developer ID)
-2. Store notarization credentials once:
-   `xcrun notarytool store-credentials notarytool --apple-id <id> --team-id <team> --password <app-specific-password>`
-3. Notarize: `ditto -c -k --keepParent WindowSwitcher.app WindowSwitcher.zip` then
-   `xcrun notarytool submit WindowSwitcher.zip --keychain-profile notarytool --wait`
-4. Staple: `xcrun stapler staple WindowSwitcher.app`
-
-Without notarization, other users still get a Gatekeeper warning; the `xattr -cr` workaround in
-README/INSTALL is only needed until then.
+`.github/workflows/release.yml` has no access to either, so a DMG it builds is ad-hoc signed and
+not notarized. Pushing a `v*.*.*` tag would publish that DMG if Actions is enabled.
 
 ## Future Enhancements
 
@@ -478,5 +467,5 @@ README/INSTALL is only needed until then.
 
 ---
 
-*Last Updated: 2026-08-29*
-*Project Version: 1.0 (CFBundleShortVersionString)*
+*Last Updated: 2026-12-12*
+*Project Version: 1.1.0 (CFBundleShortVersionString)*
