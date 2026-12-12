@@ -107,24 +107,27 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard displayed != lastHealth else { return }
         lastHealth = displayed
 
-        let symbol: String
-        let statusText: String
-        switch displayed {
-        case .running, .restarted:
-            symbol = "square.3.layers.3d"
-            statusText = "Cmd+Tab: Active"
-        case .waitingForPermission:
-            symbol = "exclamationmark.triangle"
-            statusText = "Cmd+Tab: Needs Accessibility Permission"
-        case .failed:
-            symbol = "exclamationmark.triangle"
-            statusText = "Cmd+Tab: Not Running"
-        }
-        statusMenuItem?.title = statusText
+        let presentation = HealthPresentation(displayed)
+        if let statusMenuItem { updateStatusItem(statusMenuItem, for: presentation) }
         if let button = statusItem?.button {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Window Switcher")
-            button.toolTip = displayed == .running ? "Window Switcher" : "Window Switcher — \(statusText)"
+            button.image = NSImage(
+                systemSymbolName: presentation.symbolName,
+                accessibilityDescription: "Window Switcher"
+            )
+            button.toolTip = presentation.toolTip
         }
+    }
+
+    /// Gives the status line an action only while it has somewhere to lead.
+    func updateStatusItem(_ item: NSMenuItem, for presentation: HealthPresentation) {
+        item.title = presentation.menuTitle
+        item.action = presentation.opensSettings ? #selector(openPermissionSettings) : nil
+        item.target = presentation.opensSettings ? self : nil
+        item.isEnabled = presentation.opensSettings
+    }
+
+    @objc func openPermissionSettings() {
+        SettingsLinks.openAccessibility()
     }
 
     @objc func restartMonitoring() {

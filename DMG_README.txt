@@ -8,6 +8,7 @@
 
 3. Grant permissions when macOS asks:
    • Accessibility (required) - for Cmd+Tab and activating windows
+     (macOS 27 calls it "Device Control and Data Access")
    • Screen Recording (optional) - for window previews
      (app icons are used if denied)
 

@@ -300,14 +300,14 @@ struct PermissionsSettingsTab: View {
         Form {
             Section {
                 PermissionStatusView(
-                    title: "Accessibility",
+                    title: PermissionName.accessibility(),
                     granted: isAccessibilityTrusted,
                     isRequired: true,
                     explanation: """
                         Required to monitor the Cmd+Tab shortcut and to raise, close and \
                         minimize windows.
                         """,
-                    buttonTitle: "Open Accessibility Settings",
+                    buttonTitle: "Open \(PermissionName.accessibility()) Settings",
                     action: SettingsLinks.openAccessibility
                 )
             }

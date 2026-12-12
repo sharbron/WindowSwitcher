@@ -30,7 +30,7 @@ A native macOS utility that brings Windows-style window switching to Mac - switc
 2. Open the DMG file
 3. Drag WindowSwitcher to Applications
 4. Launch from Applications
-5. Grant Accessibility permission when prompted, and Screen Recording if you want window previews
+5. Grant Accessibility permission when prompted (called **Device Control and Data Access** on macOS 27), and Screen Recording if you want window previews
 
 Version 1.1.0 and later are notarized by Apple, so they open without a security workaround. See [INSTALL.md](INSTALL.md) for details.
 
@@ -80,6 +80,9 @@ This creates `WindowSwitcher.app` ready to install.
 WindowSwitcher requires two macOS permissions:
 
 ### Accessibility (Required)
+
+On macOS 27, System Settings calls this permission **Device Control and Data Access**. It is used to:
+
 - Monitor Cmd+Tab keyboard shortcuts
 - Activate and focus windows
 - Navigate window information

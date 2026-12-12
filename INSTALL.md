@@ -21,7 +21,7 @@ A native macOS utility that brings Windows-style window switching to Mac.
 3. **Drag** `WindowSwitcher.app` to your Applications folder
 4. **Open** WindowSwitcher from Applications
 5. **Grant permissions** when macOS prompts:
-   - **Accessibility** (required) - for Cmd+Tab monitoring and window activation
+   - **Accessibility**, called **Device Control and Data Access** on macOS 27 (required) - for Cmd+Tab monitoring and window activation
    - **Screen Recording** (optional) - for window previews (falls back to app icons if denied)
 
 Version 1.1.0 and later are notarized by Apple, so no security workaround is needed.
@@ -55,12 +55,12 @@ WindowSwitcher **requires** Accessibility permission to:
 **To grant permission:**
 1. Open WindowSwitcher (macOS will prompt for permission)
 2. Click **"Open System Settings"**
-3. In **Privacy & Security → Accessibility**, enable WindowSwitcher
+3. In **Privacy & Security → Accessibility** (**Device Control and Data Access** on macOS 27), enable WindowSwitcher
 4. Restart the app
 
 **Or manually:**
 1. Open **System Settings**
-2. Go to **Privacy & Security → Accessibility**
+2. Go to **Privacy & Security → Accessibility** (**Device Control and Data Access** on macOS 27)
 3. Click the **+** button and add WindowSwitcher
 4. Ensure the checkbox is enabled
 

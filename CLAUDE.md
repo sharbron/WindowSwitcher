@@ -78,6 +78,10 @@ Sources/WindowSwitcher/
 - `AppDelegate` checks `KeyboardMonitor.checkHealth(isTrusted:)` every second for the app's
   lifetime. A disabled tap, or one that outlived a revoked permission, is recreated. The menu
   bar shows the status, with a warning icon and a "Restart Keyboard Monitoring" item.
+  While the permission is missing, the status line opens its System Settings page (2026-12-12).
+- macOS 27 renamed the Privacy & Security > Accessibility page to "Device Control and Data
+  Access". Use `PermissionName.accessibility()` for user-facing text. The settings URL is
+  unchanged and works on 27.2.1.
 
 ## Activation Reliability (2026-12-10)
 
@@ -468,4 +472,4 @@ not notarized. Pushing a `v*.*.*` tag would publish that DMG if Actions is enabl
 ---
 
 *Last Updated: 2026-12-12*
-*Project Version: 1.1.0 (CFBundleShortVersionString)*
+*Project Version: 1.1.1 (CFBundleShortVersionString)*
