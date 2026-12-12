@@ -143,6 +143,8 @@ struct WindowSwitcherView: View {
                     }
                 }
                 .padding(16)
+                // Centers cards that don't fill the panel; a longer row still scrolls.
+                .frame(minWidth: panelWidth)
             }
             .coordinateSpace(name: "windowViewport")
             .background(GeometryReader { geometry in
