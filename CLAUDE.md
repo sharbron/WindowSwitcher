@@ -472,4 +472,4 @@ not notarized. Pushing a `v*.*.*` tag would publish that DMG if Actions is enabl
 ---
 
 *Last Updated: 2026-12-12*
-*Project Version: 1.1.1 (CFBundleShortVersionString)*
+*Project Version: 1.1.2 (CFBundleShortVersionString)*
